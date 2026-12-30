@@ -153,23 +153,12 @@ function parseResponse(raw: string, modeByte: string): string[] | null {
   return null;
 }
 
-function u8(b: string[]) { return parseInt(b[0], 16); }
-function u16(b: string[]) { return (parseInt(b[0], 16) << 8) | parseInt(b[1], 16); }
 function u32(b: string[]) {
   return (parseInt(b[0], 16) << 24) | (parseInt(b[1], 16) << 16) | (parseInt(b[2], 16) << 8) | parseInt(b[3], 16);
 }
 
-function decodeFuelType(raw: number): string {
-  const names: [number, string][] = [
-    [0x80, 'Gasoline'], [0x40, 'Methanol'], [0x20, 'Ethanol'],
-    [0x10, 'Hybrid'], [0x08, 'Gas/LPG'], [0x04, 'Gas/CNG'], [0x02, 'Electric'], [0x01, 'Fuel cell'],
-  ];
-  const found = names.filter(([b]) => raw & b).map(([, n]) => n);
-  return found.length ? found.join(' + ') : 'Unknown';
-}
-
-// Standard OBD-II PIDs: 01(MIL), 04(Voltage), 0C(RPM), 0D(Coolant), 0E(Speed), 11(Throttle), 2F(Fuel%), 51(Fuel Type)
-const PIDS_ALL = '01 01 04 0C 0D 0E 11 2F 51';
+// Standard OBD-II Mode 01 PIDs (queried individually for maximum ECU/ELM327 compatibility)
+const PIDS_ALL = '01 01 04 05 0C 0D 11 2F 51';
 
 function decodePid51(code: number): { label: string; active: Fuel } | null {
   if (code === 0x06 || code === 0x0B || code === 0x0C) return { label: 'CNG (OBD 01 51)', active: 'cng' };
@@ -178,49 +167,16 @@ function decodePid51(code: number): { label: string; active: Fuel } | null {
   return null;
 }
 
-function sampleFrom(raw: string, odoRaw: string, t: number): Sample {
-  const bytes = parseResponse(raw, '41') ?? [];
-  const vals: Record<string, number> = {};
-  for (let i = 0; i < bytes.length;) {
-    const pid = bytes[i];
-    if (pid === '0C' && i + 2 < bytes.length) {
-      vals.rpm = u16(bytes.slice(i + 1, i + 3)) / 4;
-      i += 3;
-    } else if (pid === '01' && i + 4 < bytes.length) {
-      vals.status = u8([bytes[i + 1]]);
-      i += 5;
-    } else if (i + 1 < bytes.length) {
-      const b = u8([bytes[i + 1]]);
-      if (pid === '0D') vals.coolant = b - 40;
-      else if (pid === '0E') vals.speed = b;
-      else if (pid === '11') vals.throttle = (b / 255) * 100;
-      else if (pid === '2F') vals.fuelPct = (b / 255) * 100;
-      else if (pid === '51') vals.fuelCode = b;
-      else if (pid === '04') vals.voltage = b / 2;
-      i += 2;
-    } else {
-      break;
+function parseSinglePid(raw: string, pidHex: string): number[] | null {
+  const clean = raw.replace(/[\r\n>]/g, ' ').trim();
+  const lines = clean.split(/(?=41\s)/g);
+  for (const ln of lines) {
+    const tokens = ln.trim().split(/\s+/);
+    if (tokens[0]?.toUpperCase() === '41' && tokens[1]?.toUpperCase() === pidHex.toUpperCase()) {
+      return tokens.slice(2).map(h => parseInt(h, 16)).filter(n => !Number.isNaN(n));
     }
   }
-  const odoBytes = parseResponse(odoRaw, '41');
-  const odoData = odoBytes?.slice(1) ?? [];
-  const odometer = odoData.length >= 4 ? u32(odoData) * 0.001 : 0;
-  const p51 = vals.fuelCode != null ? decodePid51(vals.fuelCode) : null;
-  const activeFuel: Fuel = p51?.active ?? 'petrol';
-  return {
-    t,
-    speed: vals.speed ?? 0,
-    rpm: Math.round(vals.rpm ?? 0),
-    load: Math.min(100, Math.round((vals.throttle ?? 0) * 0.9)),
-    coolant: vals.coolant ?? 0,
-    throttle: vals.throttle ?? 0,
-    voltage: Math.round((vals.voltage ?? 0) * 10) / 10,
-    fuelPct: Math.round(vals.fuelPct ?? 0),
-    odometer,
-    fuelType: p51?.label ?? decodeFuelType(vals.fuelCode ?? 0),
-    activeFuel,
-    mil: !!(vals.status & 1),
-  };
+  return null;
 }
 
 // ---------- GATT (Web Bluetooth) ELM327 ----------
@@ -268,6 +224,14 @@ export class GattObd implements ObdSource {
     let s = '';
     for (let i = 0; i < dv.byteLength; i++) s += String.fromCharCode(dv.getUint8(i));
     this.buf += s;
+    if (this.pending && this.buf.includes('>')) {
+      clearTimeout(this.pending.timer);
+      const out = this.buf;
+      this.buf = '';
+      const resolve = this.pending.resolve;
+      this.pending = null;
+      resolve(out);
+    }
   };
 
   constructor(dev: any, writeChar: any, notifyChar: any, label: string) {
@@ -277,20 +241,20 @@ export class GattObd implements ObdSource {
     this.label = label;
   }
 
-  private async raw(cmd: string): Promise<string> {
+  private async raw(cmd: string, timeoutMs = 700): Promise<string> {
     this.buf = '';
     if (this.pending) {
       clearTimeout(this.pending.timer);
       this.pending.resolve(this.buf);
       this.pending = null;
     }
-    const text = cmd + '\n';
+    const text = cmd + '\r';
     const value = this.enc.encode(text);
-    if (this.writeChar.properties.writeWithoutResponse) this.writeChar.writeValueWithoutResponse(value);
+    if (this.writeChar.properties.writeWithoutResponse) await this.writeChar.writeValueWithoutResponse(value);
     else await this.writeChar.writeValue(value);
     const out = await new Promise<string>(res => {
       this.pending = {
-        timer: setTimeout(() => { const b = this.buf; this.buf = ''; this.pending = null; res(b); }, 800),
+        timer: setTimeout(() => { const b = this.buf; this.buf = ''; this.pending = null; res(b); }, timeoutMs),
         resolve: res,
       };
     });
@@ -301,16 +265,64 @@ export class GattObd implements ObdSource {
   async start(): Promise<void> {
     await this.notifyChar.startNotifications();
     this.notifyChar.addEventListener('characteristicvaluechanged', this.onNotify);
-    await this.raw('AT Z');
-    await this.raw('AT E0');
-    await this.raw('00 01'); // version / warm-up
+    await this.raw('AT Z', 1200);
+    await this.raw('AT E0', 500);
+    await this.raw('AT L0', 500);
+    await this.raw('AT SP 0', 500);
+    await this.raw('01 00', 1200); // wake & lock protocol
   }
 
   async readAll(): Promise<Sample> {
-    const a = await this.raw(PIDS_ALL);
-    const o = await this.raw('01 1D');
-    const s = sampleFrom(a, o, Date.now());
-    return s;
+    // Query individual standard PIDs so all ECUs (including Maruti XL6) & ELM327 clones respond reliably
+    const [rRpm, rSpd, rCool, rLoad, rThr, rFuel, rVolt, rOdo] = [
+      await this.raw('01 0C', 450),
+      await this.raw('01 0D', 450),
+      await this.raw('01 05', 450),
+      await this.raw('01 04', 450),
+      await this.raw('01 11', 450),
+      await this.raw('01 51', 450),
+      await this.raw('AT RV', 450),
+      await this.raw('01 A6', 450), // standard OBD-II odometer (km * 0.1)
+    ];
+
+    const rpmB = parseSinglePid(rRpm, '0C');
+    const spdB = parseSinglePid(rSpd, '0D');
+    const coolB = parseSinglePid(rCool, '05');
+    const loadB = parseSinglePid(rLoad, '04');
+    const thrB = parseSinglePid(rThr, '11');
+    const fuelB = parseSinglePid(rFuel, '51');
+    const odoB = parseSinglePid(rOdo, 'A6');
+
+    const rpm = rpmB && rpmB.length >= 2 ? Math.round(((rpmB[0] << 8) | rpmB[1]) / 4) : 0;
+    const speed = spdB && spdB.length >= 1 ? spdB[0] : 0;
+    const coolant = coolB && coolB.length >= 1 ? coolB[0] - 40 : 0;
+    const load = loadB && loadB.length >= 1 ? Math.round((loadB[0] / 255) * 100) : 0;
+    const throttle = thrB && thrB.length >= 1 ? Math.round((thrB[0] / 255) * 100) : 0;
+
+    const vMatch = rVolt.match(/(\d{1,2}\.\d)/);
+    const voltage = vMatch ? parseFloat(vMatch[1]) : 0;
+
+    const odoKm = odoB && odoB.length >= 4
+      ? (((odoB[0] << 24) | (odoB[1] << 16) | (odoB[2] << 8) | odoB[3]) >>> 0) * 0.1
+      : 0;
+
+    const p51 = fuelB && fuelB.length >= 1 ? decodePid51(fuelB[0]) : null;
+    const activeFuel: Fuel = p51?.active ?? 'petrol';
+
+    return {
+      t: Date.now(),
+      speed,
+      rpm,
+      load,
+      coolant,
+      throttle,
+      voltage,
+      fuelPct: 0,
+      odometer: Math.round(odoKm),
+      fuelType: p51?.label ?? (fuelB ? `OBD Fuel 0x${fuelB[0].toString(16)}` : 'Standard OBD-II'),
+      activeFuel,
+      mil: false,
+    };
   }
 
   async readFaults(): Promise<FaultSample[]> {

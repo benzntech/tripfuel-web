@@ -119,11 +119,14 @@ export function ObdProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  // Poll loop stays alive across all app tabs
+  // Poll loop stays alive across all app tabs (non-overlapping)
   useEffect(() => {
     if (!source) return;
     let alive = true;
+    let inFlight = false;
     const tick = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const s = await source.readAll();
         if (!alive) return;
@@ -190,6 +193,7 @@ export function ObdProvider({ children }: { children: ReactNode }) {
           };
         });
       } catch { /* single dropped poll */ }
+      finally { inFlight = false; }
     };
     void tick();
     timerRef.current = setInterval(() => void tick(), 900);
