@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db';
 import type { Trip } from '../db';
@@ -16,6 +16,7 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
     [vehicleId],
   ) ?? [];
   const refuels = useLiveQuery(() => db.refuels.where('vehicleId').equals(vehicleId).toArray(), [vehicleId]) ?? [];
+  const reminders = useLiveQuery(() => db.reminders.where('vehicleId').equals(vehicleId).toArray(), [vehicleId]) ?? [];
 
   const {
     source, cur, hist, faults, alerts, vin, err, busy, rec, switches, canBle,
@@ -26,12 +27,17 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
   const [subTab, setSubTab] = useState<SubTab>('live');
   const [selectedTripId, setSelectedTripId] = useState<number | null>(null);
 
-  // Vehicle editable details
+  // Vehicle editable details & reminders
   const [editingCar, setEditingCar] = useState(false);
   const [make, setMake] = useState('');
   const [modelYear, setModelYear] = useState('');
   const [engine, setEngine] = useState('');
   const [emissions, setEmissions] = useState('');
+  const [remTitle, setRemTitle] = useState('');
+  const [remOdo, setRemOdo] = useState('');
+  const [remDate, setRemDate] = useState('');
+  const [backupMsg, setBackupMsg] = useState('');
+  const restoreRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!vehicle) return;
@@ -64,6 +70,68 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
     if (!vehicle?.id) return;
     await db.vehicles.update(vehicle.id, { make, modelYear, engine, vin, emissions });
     setEditingCar(false);
+  };
+
+  const addReminder = async () => {
+    if (!remTitle.trim()) return;
+    await db.reminders.add({
+      vehicleId,
+      title: remTitle.trim(),
+      dueOdo: remOdo ? parseInt(remOdo, 10) : undefined,
+      dueDate: remDate || undefined,
+      done: false,
+      createdAt: new Date().toISOString(),
+    });
+    setRemTitle('');
+    setRemOdo('');
+    setRemDate('');
+  };
+
+  const exportCsv = () => {
+    const header = ['Date', 'Fuel', 'Qty', 'UnitPrice', 'TotalINR', 'OdometerKm', 'FillType', 'Station', 'Payment', 'Lat', 'Lng'];
+    const rows = refuels.map(r => [
+      r.createdAt, r.fuel, r.qty, r.unitPrice, r.total, r.odometer, r.fillType,
+      `"${(r.station ?? '').replace(/"/g, '""')}"`, r.paymentMethod ?? '', r.lat ?? '', r.lng ?? '',
+    ].join(','));
+    const blob = new Blob([[header.join(','), ...rows].join('\n')], { type: 'text/csv' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `tripfuel-refuels-${vehicle?.plate || 'export'}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const backupAll = async () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      vehicles: await db.vehicles.toArray(),
+      refuels: await db.refuels.toArray(),
+      trips: await db.trips.toArray(),
+      reminders: await db.reminders.toArray(),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `tripfuel-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setBackupMsg('Backup downloaded.');
+  };
+
+  const restoreAll = async (f: File | null) => {
+    if (!f) return;
+    try {
+      const data = JSON.parse(await f.text());
+      if (Array.isArray(data.vehicles)) await db.vehicles.bulkPut(data.vehicles);
+      if (Array.isArray(data.refuels)) await db.refuels.bulkPut(data.refuels);
+      if (Array.isArray(data.trips)) await db.trips.bulkPut(data.trips);
+      if (Array.isArray(data.reminders)) await db.reminders.bulkPut(data.reminders);
+      setBackupMsg('Backup restored successfully.');
+    } catch {
+      setBackupMsg('Invalid backup JSON file.');
+    }
   };
 
   const activeTrip: Trip | undefined = useMemo(
@@ -443,6 +511,53 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
             <div className="drow"><span>Engine (ECM)</span><b className="tag ok">{source ? 'Responding' : 'Standby'}</b></div>
             <div className="drow"><span>Fuel / CNG ECU</span><b className="tag ok">{source ? 'Responding' : 'Standby'}</b></div>
             <div className="drow"><span>Instrument cluster</span><b>{latestOdo ? `${Math.round(latestOdo)} km` : 'Standby'}</b></div>
+          </div>
+
+          <div className="detail-card">
+            <h3>Maintenance &amp; compliance reminders</h3>
+            {reminders.filter(r => !r.done).map(r => (
+              <div key={r.id} className="drow">
+                <div>
+                  <b style={{ display: 'block' }}>{r.title}</b>
+                  <span>
+                    {r.dueOdo ? `${r.dueOdo} km` : ''}
+                    {r.dueOdo && r.dueDate ? ' · ' : ''}
+                    {r.dueDate || ''}
+                  </span>
+                </div>
+                <button type="button" className="ghost-sm" onClick={() => r.id && db.reminders.update(r.id, { done: true })}>
+                  Done
+                </button>
+              </div>
+            ))}
+            <div className="chips compact">
+              <button type="button" className="chip" onClick={() => { setRemTitle('Oil & Filter'); setRemOdo(String(Math.round(latestOdo) + 10000)); }}>+ Oil (10k km)</button>
+              <button type="button" className="chip" onClick={() => setRemTitle('CNG Hydro-Test')}>+ CNG Test</button>
+              <button type="button" className="chip" onClick={() => setRemTitle('PUC / Insurance')}>+ PUC / Ins</button>
+            </div>
+            <input value={remTitle} onChange={e => setRemTitle(e.target.value)} placeholder="Reminder (e.g. Spark plugs)" />
+            <div className="row2">
+              <input inputMode="numeric" value={remOdo} onChange={e => setRemOdo(e.target.value)} placeholder="Due km (optional)" />
+              <input type="date" value={remDate} onChange={e => setRemDate(e.target.value)} />
+            </div>
+            <button type="button" className="cta" disabled={!remTitle.trim()} onClick={() => void addReminder()}>
+              Add reminder
+            </button>
+          </div>
+
+          <div className="detail-card">
+            <h3>Data backup &amp; export</h3>
+            <p className="hint">Keep a copy of your refuels, photos, and OBD trips.</p>
+            <input ref={restoreRef} type="file" accept="application/json" className="hidden-input"
+              onChange={e => void restoreAll(e.target.files?.[0] ?? null)} />
+            <div className="cap-actions">
+              <button type="button" className="cap-btn" onClick={exportCsv}>Export CSV</button>
+              <button type="button" className="cap-btn primary" onClick={() => void backupAll()}>Backup JSON</button>
+            </div>
+            <button type="button" className="cta ghost" style={{ marginTop: 10 }} onClick={() => restoreRef.current?.click()}>
+              Restore from JSON backup
+            </button>
+            {backupMsg && <p className="hint ok">{backupMsg}</p>}
           </div>
         </div>
       )}

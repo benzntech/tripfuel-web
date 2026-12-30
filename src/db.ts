@@ -77,22 +77,40 @@ export interface Trip {
   switches?: FuelSwitchEvent[];
 }
 
+export interface Reminder {
+  id?: number;
+  vehicleId: number;
+  title: string;
+  dueOdo?: number;
+  dueDate?: string;    // YYYY-MM-DD
+  done?: boolean;
+  createdAt: string;
+}
+
 interface AppDB extends Dexie {
   vehicles: Table<Vehicle, number>;
   refuels: Table<Refuel, number>;
   trips: Table<Trip, number>;
+  reminders: Table<Reminder, number>;
 }
 
 class TripDB extends Dexie implements AppDB {
   vehicles!: Table<Vehicle, number>;
   refuels!: Table<Refuel, number>;
   trips!: Table<Trip, number>;
+  reminders!: Table<Reminder, number>;
   constructor() {
     super('trips');
     this.version(1).stores({
       vehicles: '++id, name, createdAt',
       refuels: '++id, vehicleId, fuel, createdAt, odometer',
       trips: '++id, vehicleId, startedAt',
+    });
+    this.version(2).stores({
+      vehicles: '++id, name, createdAt',
+      refuels: '++id, vehicleId, fuel, createdAt, odometer',
+      trips: '++id, vehicleId, startedAt',
+      reminders: '++id, vehicleId, dueDate, dueOdo',
     });
   }
 }

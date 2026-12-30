@@ -16,6 +16,7 @@ export default function Home({
 }) {
   const vehicle = useLiveQuery(() => db.vehicles.where('id').equals(vehicleId).first(), [vehicleId]);
   const refuels = useLiveQuery(() => db.refuels.where('vehicleId').equals(vehicleId).toArray(), [vehicleId]);
+  const reminders = useLiveQuery(() => db.reminders.where('vehicleId').equals(vehicleId).toArray(), [vehicleId]) ?? [];
   const [range, setRange] = useState<Range>('monthly');
   const [inspecting, setInspecting] = useState<Refuel | null>(null);
 
@@ -63,6 +64,15 @@ export default function Home({
 
   const sortedDesc = all.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const recentStation = sortedDesc.find(r => r.station?.trim());
+
+  const latestOdo = sortedDesc.reduce((m, r) => Math.max(m, r.odometer), 0);
+  const todayIso = now.toISOString().slice(0, 10);
+  const dueReminders = reminders.filter(rem => {
+    if (rem.done) return false;
+    const odoDue = rem.dueOdo != null && latestOdo > 0 && latestOdo >= rem.dueOdo - 300;
+    const dateDue = rem.dueDate != null && rem.dueDate <= addDaysIso(todayIso, 7);
+    return odoDue || dateDue;
+  });
 
   // Check if the latest full fill dropped >25% below historical average for that fuel
   let mileageAlert: string | null = null;
@@ -174,6 +184,20 @@ export default function Home({
         </div>
       )}
 
+      {/* Maintenance / Compliance Due Alert */}
+      {dueReminders.length > 0 && (
+        <div className="alert-banner warn" role="alert">
+          <div className="ab-body">
+            <b>Service due: {dueReminders[0].title}</b>
+            <span>
+              {dueReminders[0].dueOdo != null ? `Due at ${dueReminders[0].dueOdo} km (now ${latestOdo} km)` : ''}
+              {dueReminders[0].dueOdo != null && dueReminders[0].dueDate ? ' · ' : ''}
+              {dueReminders[0].dueDate ? `Due ${dueReminders[0].dueDate}` : ''}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Recently Visited Station Quick-Add */}
       {recentStation?.station && (
         <div className="sec-block">
@@ -279,6 +303,12 @@ export default function Home({
       )}
     </div>
   );
+}
+
+function addDaysIso(isoDate: string, days: number): string {
+  const d = new Date(isoDate + 'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
 }
 
 function timeAgo(iso: string): string {
