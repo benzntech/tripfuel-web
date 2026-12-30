@@ -1,5 +1,7 @@
+import { useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db';
+import type { Refuel } from '../db';
 import {
   consumptionFor, monthSpent, fmt1, fmtINR,
 } from '../fuel';
@@ -7,6 +9,7 @@ import {
 export default function Home({ vehicleId, goLog }: { vehicleId: number; goLog: () => void }) {
   const vehicle = useLiveQuery(() => db.vehicles.where('id').equals(vehicleId).first(), [vehicleId]);
   const refuels = useLiveQuery(() => db.refuels.where('vehicleId').equals(vehicleId).toArray(), [vehicleId]);
+  const [inspecting, setInspecting] = useState<Refuel | null>(null);
 
   if (!vehicle) return <div className="screen"><p>Loading…</p></div>;
   const all = refuels ?? [];
@@ -59,13 +62,41 @@ export default function Home({ vehicleId, goLog }: { vehicleId: number; goLog: (
         <details className="history">
           <summary>History ({all.length})</summary>
           {[...all].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 10).map(r => (
-            <div key={r.id} className="hrow">
+            <div key={r.id} className="hrow clickable" onClick={() => setInspecting(r)}>
               <span>{new Date(r.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</span>
-              <span>{r.fuel === 'cng' ? 'CNG' : 'Petrol'} {fmt1(r.qty)} {r.fillType === 'full' ? 'full' : 'part'} · {r.odometer} km</span>
+              <span>
+                {r.fuel === 'cng' ? 'CNG' : 'Petrol'} {fmt1(r.qty)} {r.fillType === 'full' ? 'full' : 'part'} · {r.odometer} km
+                {(r.photo || r.odoPhoto) ? ' 📷' : ''}
+              </span>
               <span>{fmtINR(r.total)}</span>
             </div>
           ))}
         </details>
+      )}
+
+      {inspecting && (
+        <div className="modal-bg" onClick={() => setInspecting(null)}>
+          <div className="modal" onClick={e => e.stopPropagation()}>
+            <div className="cap-head">
+              <b>{inspecting.fuel === 'cng' ? 'CNG' : 'Petrol'} · {fmtINR(inspecting.total)}</b>
+              <button type="button" className="ghost-sm" onClick={() => setInspecting(null)}>✕</button>
+            </div>
+            <p className="hint">
+              {new Date(inspecting.createdAt).toLocaleString('en-IN')} · {inspecting.odometer} km ({inspecting.fillType})
+              {inspecting.station ? ` · ${inspecting.station}` : ''}
+            </p>
+            {inspecting.lat != null && inspecting.lng != null && (
+              <p className="hint">
+                <a className="tag ok" href={`https://maps.google.com/?q=${inspecting.lat},${inspecting.lng}`} target="_blank" rel="noreferrer">
+                  📍 {inspecting.lat}, {inspecting.lng}
+                </a>
+              </p>
+            )}
+            {inspecting.photo && <img className="modal-img" src={inspecting.photo} alt="Pump meter" />}
+            {inspecting.odoPhoto && <img className="modal-img" src={inspecting.odoPhoto} alt="Odometer" />}
+            {!inspecting.photo && !inspecting.odoPhoto && <p className="hint">No photos attached to this fill.</p>}
+          </div>
+        </div>
       )}
     </div>
   );

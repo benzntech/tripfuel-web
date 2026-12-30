@@ -128,3 +128,56 @@ input, select {
 .triphist .hrow { display: flex; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--sub); }
 nav { display: flex; }
 nav button { flex: 1; }
+
+/* ---- Hybrid Upload & OCR Flow ---- */
+.hidden-input { display: none; }
+.capbox {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  padding: 12px; margin: 10px 0;
+}
+.cap-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; }
+.cap-sub { font-size: 11px; color: var(--sub); font-weight: 400; }
+.cap-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.cap-btn {
+  background: var(--panel2); color: var(--ink); border: 1px solid var(--line);
+  border-radius: 10px; padding: 11px 10px; font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.cap-btn.primary { border-color: var(--acc); color: var(--acc); }
+.cap-preview { margin-top: 10px; }
+.cap-preview img { width: 100%; max-height: 220px; object-fit: contain; border-radius: 8px; background: #070b14; }
+.cap-toolbar { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.ghost-sm {
+  background: var(--panel2); color: var(--ink); border: 1px solid var(--line);
+  border-radius: 8px; padding: 5px 10px; font-size: 12px; cursor: pointer;
+}
+.ghost-sm.danger { color: #ff7a7a; }
+.scan-status { margin-top: 8px; }
+.scan-bar { height: 4px; background: var(--panel2); border-radius: 4px; overflow: hidden; margin-bottom: 4px; }
+.scan-fill { height: 100%; background: var(--acc); transition: width 0.15s ease; }
+.lbl-row { display: flex; justify-content: space-between; align-items: center; }
+.ocr-badge {
+  font-size: 11px; color: var(--warn); background: rgba(255, 180, 84, 0.12);
+  border: 1px solid rgba(255, 180, 84, 0.35); border-radius: 6px; padding: 1px 6px;
+}
+input.ocr-input { border-color: var(--warn); }
+.seg {
+  display: grid; grid-template-columns: 1fr 1fr; margin-top: 5px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 3px;
+}
+.seg button {
+  background: none; border: none; color: var(--sub); padding: 9px 6px;
+  border-radius: 7px; font-size: 14px; font-weight: 600; cursor: pointer;
+}
+.seg button.on { background: var(--acc); color: #04231c; }
+.chips.compact { margin: 6px 0 10px; flex-wrap: wrap; }
+.chips.compact .chip { padding: 5px 10px; font-size: 12px; }
+.hrow.clickable { cursor: pointer; }
+.modal-bg {
+  position: fixed; inset: 0; background: rgba(4, 8, 16, 0.8);
+  display: flex; align-items: center; justify-content: center; padding: 18px; z-index: 50;
+}
+.modal {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+  padding: 16px; max-width: 420px; width: 100%; max-height: 85vh; overflow-y: auto;
+}
+.modal-img { width: 100%; border-radius: 10px; margin-top: 10px; }

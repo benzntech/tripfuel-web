@@ -1,0 +1,216 @@
+import type { Fuel } from './db';
+
+export interface PumpOcrResult {
+  qty?: number;
+  unitPrice?: number;
+  total?: number;
+  fuel?: Fuel;
+  station?: string;
+  confidence: 'high' | 'medium' | 'low';
+  rawText: string;
+}
+
+export interface OdoOcrResult {
+  odometer?: number;
+  confidence: 'high' | 'medium' | 'low';
+  rawText: string;
+}
+
+const STATIONS: [RegExp, string][] = [
+  [/\b(indian\s*oil|iocl|indianoil)\b/i, 'IndianOil'],
+  [/\b(hpcl|hindustan\s*petroleum|\bhp\b)\b/i, 'HP'],
+  [/\b(bpcl|bharat\s*petroleum)\b/i, 'BPCL'],
+  [/\b(jio[-\s]*bp|reliance)\b/i, 'Jio-bp'],
+  [/\bshell\b/i, 'Shell'],
+  [/\bnayara\b/i, 'Nayara'],
+  [/\bigl\b/i, 'IGL CNG'],
+  [/\bmgl\b/i, 'MGL CNG'],
+  [/\badani\b/i, 'Adani CNG'],
+  [/\bpetronet\b/i, 'Petronet'],
+  [/\bgail\b/i, 'GAIL'],
+];
+
+/** Downscale and optionally rotate an image File/DataURL to a compact JPEG data URL. */
+export function prepareImageDataUrl(
+  src: File | string,
+  maxDim = 1000,
+  rotationDeg = 0,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const isFile = typeof src !== 'string';
+    const url = isFile ? URL.createObjectURL(src) : src;
+    img.onload = () => {
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const w = Math.round(img.width * scale);
+      const h = Math.round(img.height * scale);
+      const rot = ((rotationDeg % 360) + 360) % 360;
+      const swap = rot === 90 || rot === 270;
+      const c = document.createElement('canvas');
+      c.width = swap ? h : w;
+      c.height = swap ? w : h;
+      const ctx = c.getContext('2d')!;
+      ctx.translate(c.width / 2, c.height / 2);
+      ctx.rotate((rot * Math.PI) / 180);
+      ctx.drawImage(img, -w / 2, -h / 2, w, h);
+      if (isFile) URL.revokeObjectURL(url);
+      resolve(c.toDataURL('image/jpeg', 0.78));
+    };
+    img.onerror = (e) => {
+      if (isFile) URL.revokeObjectURL(url);
+      reject(e);
+    };
+    img.src = url;
+  });
+}
+
+/** High-contrast grayscale preprocessing for pump LCDs & odometer displays. */
+function preprocessForOcr(dataUrl: string): Promise<string> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = img.width;
+      c.height = img.height;
+      const ctx = c.getContext('2d')!;
+      ctx.drawImage(img, 0, 0);
+      const id = ctx.getImageData(0, 0, c.width, c.height);
+      const d = id.data;
+      for (let i = 0; i < d.length; i += 4) {
+        const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        // gentle contrast stretch around midpoint
+        const v = Math.max(0, Math.min(255, (lum - 128) * 1.35 + 128));
+        d[i] = d[i + 1] = d[i + 2] = v;
+      }
+      ctx.putImageData(id, 0, 0);
+      resolve(c.toDataURL('image/png'));
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
+async function runTesseract(
+  dataUrl: string,
+  onProgress?: (pct: number) => void,
+): Promise<string> {
+  const prepped = await preprocessForOcr(dataUrl);
+  const { createWorker } = await import('tesseract.js');
+  const worker = await createWorker('eng', undefined, {
+    logger: (m) => {
+      if (m.status === 'recognizing text' && typeof m.progress === 'number') {
+        onProgress?.(Math.round(m.progress * 100));
+      }
+    },
+  });
+  try {
+    const { data } = await worker.recognize(prepped);
+    return data.text || '';
+  } finally {
+    await worker.terminate();
+  }
+}
+
+function matchNum(text: string, re: RegExp): number | undefined {
+  const m = text.match(re);
+  if (!m) return undefined;
+  const n = parseFloat(m[1].replace(/,/g, ''));
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+export function parsePumpText(rawText: string): PumpOcrResult {
+  const text = rawText.replace(/\r/g, '\n');
+
+  let fuel: Fuel | undefined;
+  if (/\b(cng|compressed|kg|igl|mgl|gail)\b/i.test(text)) fuel = 'cng';
+  else if (/\b(petrol|ms|xp95|power|speed|ltr|litre|liter)\b/i.test(text)) fuel = 'petrol';
+
+  let station: string | undefined;
+  for (const [re, name] of STATIONS) {
+    if (re.test(text)) { station = name; break; }
+  }
+
+  let qty = matchNum(text, /(?:qty|quantity|vol(?:ume)?|net\s*wt|weight)\s*[:=-]?\s*(\d{1,3}(?:\.\d{1,3})?)/i)
+    ?? matchNum(text, /(\d{1,3}\.\d{1,3})\s*(?:kg|kgs|l|ltr|ltrs|litre|litres)\b/i);
+
+  let unitPrice = matchNum(text, /(?:rate|price|unit\s*price)\s*[:=-]?\s*(?:rs\.?|inr|₹)?\s*(\d{2,3}(?:\.\d{1,2})?)/i);
+
+  let total = matchNum(text, /(?:total|amount|amt|sale|net\s*amt|payable)\s*[:=-]?\s*(?:rs\.?|inr|₹)?\s*(\d{2,5}(?:\.\d{1,2})?)/i)
+    ?? matchNum(text, /(?:rs\.?|inr|₹)\s*(\d{2,5}\.\d{2})\b/i);
+
+  // Fallback: look for decimal numbers and find a triplet where qty * price ≈ total
+  const nums = Array.from(text.matchAll(/\b(\d{1,5}\.\d{1,3})\b/g))
+    .map(m => parseFloat(m[1]))
+    .filter(n => n > 0 && n < 50000);
+
+  if (qty == null || unitPrice == null || total == null) {
+    for (let i = 0; i < nums.length; i++) {
+      for (let j = 0; j < nums.length; j++) {
+        if (i === j) continue;
+        const a = nums[i], b = nums[j];
+        if (a > 120 || b < 40 || b > 200) continue; // a = qty (0.5..120), b = price (40..200 INR)
+        const prod = a * b;
+        const hit = nums.find((c, k) => k !== i && k !== j && Math.abs(c - prod) <= Math.max(2, prod * 0.02));
+        if (hit !== undefined) {
+          qty = qty ?? a;
+          unitPrice = unitPrice ?? b;
+          total = total ?? hit;
+          break;
+        }
+      }
+      if (qty != null && unitPrice != null) break;
+    }
+  }
+
+  // Derive missing field if two of three exist
+  if (qty && unitPrice && !total) total = +(qty * unitPrice).toFixed(2);
+  else if (total && unitPrice && !qty) qty = +(total / unitPrice).toFixed(2);
+  else if (total && qty && !unitPrice) unitPrice = +(total / qty).toFixed(2);
+
+  const hits = [qty, unitPrice, total].filter(v => v !== undefined).length;
+  const confidence: PumpOcrResult['confidence'] =
+    hits >= 2 ? 'high' : hits === 1 ? 'medium' : 'low';
+
+  return { qty, unitPrice, total, fuel, station, confidence, rawText };
+}
+
+export function parseOdoText(rawText: string, prevOdo?: number): OdoOcrResult {
+  const cleaned = rawText.replace(/,/g, '');
+  const candidates = Array.from(cleaned.matchAll(/\b(\d{4,7})\b/g))
+    .map(m => parseInt(m[1], 10))
+    .filter(n => n >= 100 && n <= 999999);
+
+  let odometer: number | undefined;
+  if (prevOdo && prevOdo > 0) {
+    // Prefer a reading slightly above prevOdo (typical 50..5000 km since last fill)
+    odometer = candidates.find(n => n > prevOdo && n <= prevOdo + 5000)
+      ?? candidates.find(n => n >= prevOdo);
+  }
+  if (odometer == null && candidates.length > 0) {
+    // Pick the longest/most plausible odometer integer
+    odometer = candidates.sort((a, b) => String(b).length - String(a).length)[0];
+  }
+
+  return {
+    odometer,
+    confidence: odometer != null ? 'high' : 'low',
+    rawText,
+  };
+}
+
+export async function scanPumpImage(
+  dataUrl: string,
+  onProgress?: (pct: number) => void,
+): Promise<PumpOcrResult> {
+  const rawText = await runTesseract(dataUrl, onProgress);
+  return parsePumpText(rawText);
+}
+
+export async function scanOdometerImage(
+  dataUrl: string,
+  prevOdo?: number,
+  onProgress?: (pct: number) => void,
+): Promise<OdoOcrResult> {
+  const rawText = await runTesseract(dataUrl, onProgress);
+  return parseOdoText(rawText, prevOdo);
+}

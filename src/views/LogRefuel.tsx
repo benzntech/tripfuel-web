@@ -1,8 +1,19 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db';
 import type { Fuel, Refuel } from '../db';
 import { kmPerUnitLabel, qtyLabel, fmt1, fmtINR } from '../fuel';
+import { prepareImageDataUrl, scanOdometerImage, scanPumpImage } from '../ocr';
+
+type OcrField = 'qty' | 'price' | 'odo' | 'station' | 'fuel';
+
+interface CaptureState {
+  status: 'idle' | 'scanning' | 'done' | 'empty' | 'error';
+  pct: number;
+  note: string;
+}
+
+const IDLE_CAPTURE: CaptureState = { status: 'idle', pct: 0, note: '' };
 
 export default function LogRefuel({ vehicleId, onSaved }: { vehicleId: number; onSaved: () => void }) {
   const vehicle = useLiveQuery(() => db.vehicles.where('id').equals(vehicleId).first(), [vehicleId]);
@@ -18,61 +29,206 @@ export default function LogRefuel({ vehicleId, onSaved }: { vehicleId: number; o
   const [fillType, setFillType] = useState<'full' | 'partial'>('full');
   const [station, setStation] = useState('');
   const [loc, setLoc] = useState<{ lat: number; lng: number } | null>(null);
-  const [photo, setPhoto] = useState<string | undefined>(undefined);
-  const [err, setErr] = useState('');
-  const fileRef = useRef<HTMLInputElement>(null);
+  const [locLoading, setLocLoading] = useState(false);
 
-  // Auto-capture GPS so the station location is recorded without typing (spec F2/GPS goal).
-  useEffect(() => {
+  const [photo, setPhoto] = useState<string | undefined>(undefined);
+  const [odoPhoto, setOdoPhoto] = useState<string | undefined>(undefined);
+  const [pumpScan, setPumpScan] = useState<CaptureState>(IDLE_CAPTURE);
+  const [odoScan, setOdoScan] = useState<CaptureState>(IDLE_CAPTURE);
+  const [ocrTotal, setOcrTotal] = useState<number | undefined>(undefined);
+  const [ocrFields, setOcrFields] = useState<Set<OcrField>>(new Set());
+
+  const [err, setErr] = useState('');
+  const pumpCamRef = useRef<HTMLInputElement>(null);
+  const pumpFileRef = useRef<HTMLInputElement>(null);
+  const odoCamRef = useRef<HTMLInputElement>(null);
+  const odoFileRef = useRef<HTMLInputElement>(null);
+
+  const grabGps = useCallback(() => {
     if (!('geolocation' in navigator)) return;
+    setLocLoading(true);
     navigator.geolocation.getCurrentPosition(
-      p => setLoc({ lat: +p.coords.latitude.toFixed(5), lng: +p.coords.longitude.toFixed(5) }),
-      () => setLoc(null),
-      { enableHighAccuracy: false, timeout: 8000 },
+      p => {
+        setLoc({ lat: +p.coords.latitude.toFixed(5), lng: +p.coords.longitude.toFixed(5) });
+        setLocLoading(false);
+      },
+      () => {
+        setLoc(null);
+        setLocLoading(false);
+      },
+      { enableHighAccuracy: true, timeout: 10000 },
     );
   }, []);
 
-  const pickPhoto = (f: File | null) => {
+  useEffect(() => { grabGps(); }, [grabGps]);
+
+  const lastOdoAny = (refuels ?? [])
+    .slice()
+    .sort((a, b) => b.odometer - a.odometer)[0]?.odometer;
+
+  const recentStations = Array.from(
+    new Set(
+      (refuels ?? [])
+        .slice()
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .map(r => r.station?.trim())
+        .filter((s): s is string => Boolean(s)),
+    ),
+  ).slice(0, 3);
+
+  const markOcr = (fields: OcrField[]) => {
+    if (fields.length === 0) return;
+    setOcrFields(prev => {
+      const next = new Set(prev);
+      fields.forEach(f => next.add(f));
+      return next;
+    });
+  };
+
+  const clearOcrField = (f: OcrField) => {
+    setOcrFields(prev => {
+      if (!prev.has(f)) return prev;
+      const next = new Set(prev);
+      next.delete(f);
+      return next;
+    });
+  };
+
+  const runPumpOcr = async (dataUrl: string) => {
+    setPumpScan({ status: 'scanning', pct: 0, note: 'Reading pump meter…' });
+    try {
+      const res = await scanPumpImage(dataUrl, pct =>
+        setPumpScan({ status: 'scanning', pct, note: `Reading pump meter… ${pct}%` }),
+      );
+      const filled: OcrField[] = [];
+      const labels: string[] = [];
+
+      if (res.fuel && fuels.includes(res.fuel)) {
+        setFuel(res.fuel);
+        filled.push('fuel');
+      }
+      if (res.qty != null && !qty) {
+        setQty(String(res.qty));
+        filled.push('qty');
+        labels.push('qty');
+      }
+      if (res.unitPrice != null && !price) {
+        setPrice(String(res.unitPrice));
+        filled.push('price');
+        labels.push('price');
+      }
+      if (res.station && !station) {
+        setStation(res.station);
+        filled.push('station');
+        labels.push('station');
+      }
+      if (res.total != null) setOcrTotal(res.total);
+
+      markOcr(filled);
+      if (labels.length > 0) {
+        setPumpScan({ status: 'done', pct: 100, note: `Auto-filled ${labels.join(', ')} — verify below` });
+      } else {
+        setPumpScan({ status: 'empty', pct: 100, note: 'Photo saved — enter numbers manually if unclear' });
+      }
+    } catch {
+      setPumpScan({ status: 'error', pct: 0, note: 'Photo saved — OCR unavailable, enter manually' });
+    }
+  };
+
+  const runOdoOcr = async (dataUrl: string) => {
+    setOdoScan({ status: 'scanning', pct: 0, note: 'Reading odometer…' });
+    try {
+      const res = await scanOdometerImage(dataUrl, lastOdoAny, pct =>
+        setOdoScan({ status: 'scanning', pct, note: `Reading odometer… ${pct}%` }),
+      );
+      if (res.odometer != null && !odo) {
+        setOdo(String(res.odometer));
+        markOcr(['odo']);
+        setOdoScan({ status: 'done', pct: 100, note: `Auto-filled ${res.odometer} km — verify` });
+      } else {
+        setOdoScan({ status: 'empty', pct: 100, note: 'Photo saved — enter odometer manually' });
+      }
+    } catch {
+      setOdoScan({ status: 'error', pct: 0, note: 'Photo saved — OCR unavailable, enter manually' });
+    }
+  };
+
+  const handlePumpFile = async (f: File | null) => {
     if (!f) return;
-    const img = new Image();
-    const url = URL.createObjectURL(f);
-    img.onload = () => {
-      // downscale to max 900px so it stays small in IndexedDB
-      const scale = Math.min(1, 900 / Math.max(img.width, img.height));
-      const c = document.createElement('canvas');
-      c.width = Math.round(img.width * scale);
-      c.height = Math.round(img.height * scale);
-      c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height);
-      setPhoto(c.toDataURL('image/jpeg', 0.7));
-      URL.revokeObjectURL(url);
-    };
-    img.src = url;
+    const dataUrl = await prepareImageDataUrl(f, 1000, 0);
+    setPhoto(dataUrl);
+    setOcrTotal(undefined);
+    void runPumpOcr(dataUrl);
+  };
+
+  const handleOdoFile = async (f: File | null) => {
+    if (!f) return;
+    const dataUrl = await prepareImageDataUrl(f, 1000, 0);
+    setOdoPhoto(dataUrl);
+    void runOdoOcr(dataUrl);
+  };
+
+  const rotatePump = async () => {
+    if (!photo) return;
+    const rotated = await prepareImageDataUrl(photo, 1000, 90);
+    setPhoto(rotated);
+    void runPumpOcr(rotated);
+  };
+
+  const rotateOdo = async () => {
+    if (!odoPhoto) return;
+    const rotated = await prepareImageDataUrl(odoPhoto, 1000, 90);
+    setOdoPhoto(rotated);
+    void runOdoOcr(rotated);
+  };
+
+  const removePump = () => {
+    setPhoto(undefined);
+    setPumpScan(IDLE_CAPTURE);
+    setOcrTotal(undefined);
+    if (pumpCamRef.current) pumpCamRef.current.value = '';
+    if (pumpFileRef.current) pumpFileRef.current.value = '';
+  };
+
+  const removeOdo = () => {
+    setOdoPhoto(undefined);
+    setOdoScan(IDLE_CAPTURE);
+    if (odoCamRef.current) odoCamRef.current.value = '';
+    if (odoFileRef.current) odoFileRef.current.value = '';
   };
 
   const q = parseFloat(qty), pr = parseFloat(price);
   const total = q > 0 && pr > 0 ? q * pr : 0;
+  const totalMismatch = ocrTotal != null && total > 0 && Math.abs(ocrTotal - total) > 5;
+
+  const odoNow = parseFloat(odo);
+  const odoTooLow = lastOdoAny != null && odoNow > 0 && odoNow <= lastOdoAny;
 
   // Live consumption preview against the previous full fill of this fuel.
   const prevFull = (refuels ?? [])
-    .filter(r => r.fuel === fuel && r.fillType === 'full' && r.odometer < (parseFloat(odo) || Infinity))
+    .filter(r => r.fuel === fuel && r.fillType === 'full' && r.odometer < (odoNow || Infinity))
     .sort((a, b) => b.odometer - a.odometer)[0];
-  const odoNow = parseFloat(odo);
   const previewKm = prevFull && odoNow > prevFull.odometer ? odoNow - prevFull.odometer : 0;
   const preview = prevFull && q > 0 && previewKm > 5 ? previewKm / q : undefined;
 
   const save = async () => {
     setErr('');
-    if (!(q > 0) || !(pr > 0) || !(odoNow > 0)) { setErr('Quantity, price and odometer are required.'); return; }
+    if (!(q > 0) || !(pr > 0) || !(odoNow > 0)) {
+      setErr('Quantity, price and odometer are required.');
+      return;
+    }
     const rec: Refuel = {
       vehicleId, fuel, qty: q, unitPrice: pr, total,
       odometer: odoNow, fillType,
       station: station.trim() || undefined,
       lat: loc?.lat, lng: loc?.lng,
       photo,
+      odoPhoto,
       createdAt: new Date().toISOString(),
     };
     await db.refuels.add(rec);
-    if (fileRef.current) fileRef.current.value = '';
+    removePump();
+    removeOdo();
     onSaved();
   };
 
@@ -81,62 +237,217 @@ export default function LogRefuel({ vehicleId, onSaved }: { vehicleId: number; o
   return (
     <div className="screen">
       <h2>Log a refuel</h2>
+
+      {/* Fuel type selector */}
       <div className="chips">
         {fuels.map(f => (
-          <button key={f} className={fuel === f ? 'chip on' : 'chip'} onClick={() => setFuel(f)}>
+          <button
+            key={f}
+            type="button"
+            className={fuel === f ? 'chip on' : 'chip'}
+            onClick={() => { setFuel(f); clearOcrField('fuel'); }}
+          >
             {f === 'cng' ? 'CNG' : 'Petrol'}
           </button>
         ))}
       </div>
 
-      <label>Quantity ({unit})
-        <input inputMode="decimal" value={qty} onChange={e => setQty(e.target.value)} placeholder={fuel === 'cng' ? 'e.g. 7.68 kg' : 'e.g. 38 L'} autoFocus />
+      {/* Industry-standard hybrid capture: Camera OR Upload/Screenshot */}
+      <div className="capbox">
+        <div className="cap-head">
+          <span>1. Pump meter or receipt</span>
+          <span className="cap-sub">Auto-fills qty &amp; price offline</span>
+        </div>
+
+        <input ref={pumpCamRef} type="file" accept="image/*" capture="environment" className="hidden-input"
+          onChange={e => void handlePumpFile(e.target.files?.[0] ?? null)} />
+        <input ref={pumpFileRef} type="file" accept="image/*" className="hidden-input"
+          onChange={e => void handlePumpFile(e.target.files?.[0] ?? null)} />
+
+        {!photo ? (
+          <div className="cap-actions">
+            <button type="button" className="cap-btn primary" onClick={() => pumpCamRef.current?.click()}>
+              📷 Take photo
+            </button>
+            <button type="button" className="cap-btn" onClick={() => pumpFileRef.current?.click()}>
+              📁 Upload / Screenshot
+            </button>
+          </div>
+        ) : (
+          <div className="cap-preview">
+            <img src={photo} alt="Pump meter or receipt" />
+            <div className="cap-toolbar">
+              <button type="button" className="ghost-sm" onClick={() => void rotatePump()}>↻ Rotate</button>
+              <button type="button" className="ghost-sm" onClick={() => pumpFileRef.current?.click()}>📁 Replace</button>
+              <button type="button" className="ghost-sm danger" onClick={removePump}>✕ Remove</button>
+            </div>
+          </div>
+        )}
+        <ScanStatus state={pumpScan} />
+      </div>
+
+      <div className="capbox">
+        <div className="cap-head">
+          <span>2. Odometer / auto meter</span>
+          <span className="cap-sub">Optional — auto-fills km</span>
+        </div>
+
+        <input ref={odoCamRef} type="file" accept="image/*" capture="environment" className="hidden-input"
+          onChange={e => void handleOdoFile(e.target.files?.[0] ?? null)} />
+        <input ref={odoFileRef} type="file" accept="image/*" className="hidden-input"
+          onChange={e => void handleOdoFile(e.target.files?.[0] ?? null)} />
+
+        {!odoPhoto ? (
+          <div className="cap-actions">
+            <button type="button" className="cap-btn" onClick={() => odoCamRef.current?.click()}>
+              📷 Take photo
+            </button>
+            <button type="button" className="cap-btn" onClick={() => odoFileRef.current?.click()}>
+              📁 Upload / Screenshot
+            </button>
+          </div>
+        ) : (
+          <div className="cap-preview">
+            <img src={odoPhoto} alt="Odometer" />
+            <div className="cap-toolbar">
+              <button type="button" className="ghost-sm" onClick={() => void rotateOdo()}>↻ Rotate</button>
+              <button type="button" className="ghost-sm" onClick={() => odoFileRef.current?.click()}>📁 Replace</button>
+              <button type="button" className="ghost-sm danger" onClick={removeOdo}>✕ Remove</button>
+            </div>
+          </div>
+        )}
+        <ScanStatus state={odoScan} />
+      </div>
+
+      {/* Review & Confirm Form */}
+      <label>
+        <span className="lbl-row">
+          <span>Quantity ({unit})</span>
+          {ocrFields.has('qty') && <span className="ocr-badge">OCR · verify</span>}
+        </span>
+        <input
+          className={ocrFields.has('qty') ? 'ocr-input' : ''}
+          inputMode="decimal"
+          value={qty}
+          onChange={e => { setQty(e.target.value); clearOcrField('qty'); }}
+          placeholder={fuel === 'cng' ? 'e.g. 7.68' : 'e.g. 38'}
+        />
       </label>
-      <label>Price (₹ / {unit})
-        <input inputMode="decimal" value={price} onChange={e => setPrice(e.target.value)} placeholder={fuel === 'cng' ? '99.5' : '112.2'} />
+
+      <label>
+        <span className="lbl-row">
+          <span>Price (₹ / {unit})</span>
+          {ocrFields.has('price') && <span className="ocr-badge">OCR · verify</span>}
+        </span>
+        <input
+          className={ocrFields.has('price') ? 'ocr-input' : ''}
+          inputMode="decimal"
+          value={price}
+          onChange={e => { setPrice(e.target.value); clearOcrField('price'); }}
+          placeholder={fuel === 'cng' ? '99.5' : '112.2'}
+        />
       </label>
+
       <div className="row2">
         <label>Fill type
-          <select value={fillType} onChange={e => setFillType(e.target.value as 'full' | 'partial')}>
-            <option value="full">Full</option>
-            <option value="partial">Partial</option>
-          </select>
+          <div className="seg">
+            <button type="button" className={fillType === 'full' ? 'on' : ''} onClick={() => setFillType('full')}>Full</button>
+            <button type="button" className={fillType === 'partial' ? 'on' : ''} onClick={() => setFillType('partial')}>Partial</button>
+          </div>
         </label>
         <label>Total
           <input value={total ? fmtINR(total) : ''} readOnly disabled />
         </label>
       </div>
-      <label>Odometer (km)
-        <input inputMode="numeric" value={odo} onChange={e => setOdo(e.target.value)} placeholder="e.g. 128812" />
+      {totalMismatch && (
+        <p className="hint warn">Receipt total ({fmtINR(ocrTotal!)}) differs from qty × price — please verify.</p>
+      )}
+
+      <label>
+        <span className="lbl-row">
+          <span>Odometer (km)</span>
+          {ocrFields.has('odo') && <span className="ocr-badge">OCR · verify</span>}
+        </span>
+        <input
+          className={ocrFields.has('odo') ? 'ocr-input' : ''}
+          inputMode="numeric"
+          value={odo}
+          onChange={e => { setOdo(e.target.value); clearOcrField('odo'); }}
+          placeholder={lastOdoAny ? `Last: ${lastOdoAny}` : 'e.g. 128812'}
+        />
       </label>
-      <label>Station (optional)
-        <input value={station} onChange={e => setStation(e.target.value)} placeholder="e.g. Petronet, Salem" />
+      {odoTooLow && (
+        <p className="hint warn">Lower than your last reading ({lastOdoAny} km) — double-check before saving.</p>
+      )}
+
+      <label>
+        <span className="lbl-row">
+          <span>Station (optional)</span>
+          {ocrFields.has('station') && <span className="ocr-badge">OCR · verify</span>}
+        </span>
+        <input
+          className={ocrFields.has('station') ? 'ocr-input' : ''}
+          value={station}
+          onChange={e => { setStation(e.target.value); clearOcrField('station'); }}
+          placeholder="e.g. Petronet, Salem"
+        />
       </label>
+      {recentStations.length > 0 && (
+        <div className="chips compact">
+          {recentStations.map(s => (
+            <button key={s} type="button" className={station === s ? 'chip on' : 'chip'}
+              onClick={() => { setStation(s); clearOcrField('station'); }}>
+              {s}
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="locrow">
         <span className="lbl">Location</span>
-        {loc
-          ? <span className="tag ok">✓ {loc.lat}, {loc.lng}</span>
-          : <span className="tag">location not available (fill saved without GPS)</span>}
+        {loc ? (
+          <a
+            className="tag ok"
+            href={`https://maps.google.com/?q=${loc.lat},${loc.lng}`}
+            target="_blank"
+            rel="noreferrer"
+          >
+            ✓ {loc.lat}, {loc.lng}
+          </a>
+        ) : (
+          <span className="tag">{locLoading ? 'Getting GPS…' : 'GPS unavailable'}</span>
+        )}
+        <button type="button" className="ghost-sm" onClick={grabGps} disabled={locLoading}>
+          ↻ Refresh
+        </button>
       </div>
-
-      <label className="photo">
-        <input ref={fileRef} type="file" accept="image/*" capture="environment"
-          onChange={e => pickPhoto(e.target.files?.[0] ?? null)} />
-        {photo
-          ? <img src={photo} alt="pump meter" />
-          : <span className="ph">📸 Pump meter photo (optional)</span>}
-      </label>
 
       {prevFull && preview != null && (
         <p className="hint ok">✓ {fmt1(previewKm)} km since your last full {fuel} fill → {fmt1(preview)} {kmPerUnitLabel(fuel)}</p>
       )}
       {prevFull && preview == null && (
-        <p className="hint">Since last full fill: {fmt1(previewKm)} km — fill type {fillType} is not counted for consumption.</p>
+        <p className="hint">Since last full fill: {fmt1(previewKm)} km — {fillType} fill is not counted for consumption.</p>
       )}
 
       {err && <p className="err">{err}</p>}
-      <button className="cta" onClick={save}>Save</button>
+      <button className="cta" onClick={() => void save()}>Save refuel</button>
     </div>
+  );
+}
+
+function ScanStatus({ state }: { state: CaptureState }) {
+  if (state.status === 'idle') return null;
+  if (state.status === 'scanning') {
+    return (
+      <div className="scan-status">
+        <div className="scan-bar"><div className="scan-fill" style={{ width: `${state.pct}%` }} /></div>
+        <span className="hint">{state.note}</span>
+      </div>
+    );
+  }
+  return (
+    <p className={`hint ${state.status === 'done' ? 'ok' : state.status === 'error' ? 'warn' : ''}`}>
+      {state.note}
+    </p>
   );
 }

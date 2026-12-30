@@ -25,7 +25,8 @@ export interface Refuel {
   station?: string;
   lat?: number;
   lng?: number;
-  photo?: string;         // compressed base64 jpeg
+  photo?: string;         // compressed base64 jpeg (pump meter / receipt)
+  odoPhoto?: string;      // compressed base64 jpeg (odometer / auto meter)
   createdAt: string;      // ISO
 }
 
@@ -39,6 +40,11 @@ export interface Trip {
   faults: number;      // fault codes seen during the trip
   peakRpm?: number;
   avgVoltage?: number;
+  latStart?: number;
+  lngStart?: number;
+  latEnd?: number;
+  lngEnd?: number;
+  gpsKm?: number;      // haversine distance from start to end GPS
 }
 
 interface AppDB extends Dexie {
