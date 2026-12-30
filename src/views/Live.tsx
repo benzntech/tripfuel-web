@@ -58,12 +58,26 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
     }
   };
 
-  const exportTrips = () => {
-    const blob = new Blob([JSON.stringify({ vehicle, trips }, null, 2)], { type: 'application/json' });
+  const exportTrips = async () => {
+    const json = JSON.stringify({ vehicle, trips }, null, 2);
+    const fileName = `tripfuel-${vehicle?.plate || 'obd'}.json`;
+    try {
+      const file = new File([json], fileName, { type: 'application/json' });
+      if (navigator.canShare?.({ files: [file] })) {
+        await navigator.share({ title: 'TripFuel Trips Export', files: [file] });
+        return;
+      }
+      if (navigator.share) {
+        await navigator.share({ title: 'TripFuel Trips Export', text: json });
+        return;
+      }
+    } catch { /* cancelled or unsupported */ }
+
+    const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `tripfuel-${vehicle?.plate || 'obd'}.json`;
+    a.download = fileName;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -212,7 +226,7 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
               Demo car
             </button>
           )}
-          <button type="button" className="ghost-sm" onClick={exportTrips}>Export</button>
+          <button type="button" className="ghost-sm" onClick={() => void exportTrips()}>Export</button>
         </div>
       </div>
 
