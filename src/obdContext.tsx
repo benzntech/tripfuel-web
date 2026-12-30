@@ -87,13 +87,15 @@ export function ObdProvider({ children }: { children: ReactNode }) {
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const wakeRef = useRef<any>(null);
   const sourceRef = useRef<ObdSource | null>(null);
+  const manualDiscRef = useRef(false);
+  const devRef = useRef<any>(null);
   sourceRef.current = source;
 
   const canBle = typeof navigator !== 'undefined' && 'bluetooth' in navigator;
 
-  // Keep screen awake while recording an OBD trip so OS doesn't suspend Web Bluetooth
+  // Keep screen awake whenever OBD is connected or recording so iOS/Android doesn't suspend BLE
   useEffect(() => {
-    if (!rec) {
+    if (!source && !rec) {
       wakeRef.current?.release?.().catch?.(() => {});
       wakeRef.current = null;
       return;
@@ -106,7 +108,7 @@ export function ObdProvider({ children }: { children: ReactNode }) {
       wakeRef.current?.release?.().catch?.(() => {});
       wakeRef.current = null;
     };
-  }, [Boolean(rec)]);
+  }, [Boolean(source), Boolean(rec)]);
 
   useEffect(() => {
     return () => {
@@ -199,9 +201,60 @@ export function ObdProvider({ children }: { children: ReactNode }) {
     };
   }, [source]);
 
+  const connectGattDevice = async (dev: any) => {
+    const server = await dev.gatt.connect();
+    const svcs: any[] = await server.getPrimaryServices();
+    const uartPrefixes = ['0000ffe0', '0000fff0', '000018f0', '6e400001', 'e7810a71'];
+    const orderedSvcs = [...svcs].sort((a, b) => {
+      const au = String(a.uuid).toLowerCase();
+      const bu = String(b.uuid).toLowerCase();
+      const ai = uartPrefixes.findIndex(p => au.startsWith(p));
+      const bi = uartPrefixes.findIndex(p => bu.startsWith(p));
+      return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
+    });
+
+    const writeChars: any[] = [];
+    const notifyChars: any[] = [];
+    const mapSummary: string[] = [];
+
+    for (const s of orderedSvcs) {
+      const chars: any[] = await s.getCharacteristics();
+      const cDesc: string[] = [];
+      for (const c of chars) {
+        const p = c.properties;
+        const flags = [
+          p.read ? 'R' : '',
+          p.write ? 'W' : '',
+          p.writeWithoutResponse ? 'WNR' : '',
+          p.notify ? 'N' : '',
+          p.indicate ? 'I' : '',
+        ].filter(Boolean).join('/');
+        cDesc.push(`${c.uuid}(${flags})`);
+        if (p.write || p.writeWithoutResponse) writeChars.push(c);
+        if (p.notify || p.indicate) notifyChars.push(c);
+      }
+      mapSummary.push(`${s.uuid}:[${cDesc.join(',')}]`);
+    }
+
+    if (writeChars.length === 0 || notifyChars.length === 0) {
+      throw new Error('No writable + notifiable OBD characteristic found.');
+    }
+    logEvent('info', 'obd', `Connected ${dev.name || 'ELM327 BLE'}`, mapSummary.join(' | '));
+    const g = new GattObd(dev, writeChars, notifyChars, dev.name || 'ELM327 BLE');
+    await g.start();
+    prevFuelRef.current = null;
+    setSwitches([]);
+    setSource(g);
+    setFaults(await g.readFaults());
+    setValidation(await g.validate());
+    const v = await g.readVin?.();
+    if (v) setVin(v);
+  };
+
   const startBle = async () => {
     setErr('');
     setBusy(true);
+    manualDiscRef.current = false;
     try {
       const nav: any = navigator;
       const optServices = [
@@ -218,59 +271,32 @@ export function ObdProvider({ children }: { children: ReactNode }) {
           optionalServices: optServices,
         });
       } catch (firstErr: any) {
-        // Bluefy on iOS can reject optionalServices or throw code 2; retry bare acceptAllDevices
         if (firstErr?.name === 'NotFoundError' || firstErr === 2 || firstErr?.code === 2) {
           throw firstErr;
         }
         dev = await nav.bluetooth.requestDevice({ acceptAllDevices: true });
       }
-      const server = await dev.gatt.connect();
-      const svcs: any[] = await server.getPrimaryServices();
-      const uartPrefixes = ['0000ffe0', '0000fff0', '000018f0', '6e400001', 'e7810a71'];
-      const orderedSvcs = [...svcs].sort((a, b) => {
-        const au = String(a.uuid).toLowerCase();
-        const bu = String(b.uuid).toLowerCase();
-        const ai = uartPrefixes.findIndex(p => au.startsWith(p));
-        const bi = uartPrefixes.findIndex(p => bu.startsWith(p));
-        return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
-      });
 
-      const writeChars: any[] = [];
-      const notifyChars: any[] = [];
-      const mapSummary: string[] = [];
-
-      for (const s of orderedSvcs) {
-        const chars: any[] = await s.getCharacteristics();
-        const cDesc: string[] = [];
-        for (const c of chars) {
-          const p = c.properties;
-          const flags = [
-            p.read ? 'R' : '',
-            p.write ? 'W' : '',
-            p.writeWithoutResponse ? 'WNR' : '',
-            p.notify ? 'N' : '',
-            p.indicate ? 'I' : '',
-          ].filter(Boolean).join('/');
-          cDesc.push(`${c.uuid}(${flags})`);
-          if (p.write || p.writeWithoutResponse) writeChars.push(c);
-          if (p.notify || p.indicate) notifyChars.push(c);
-        }
-        mapSummary.push(`${s.uuid}:[${cDesc.join(',')}]`);
+      if (devRef.current !== dev) {
+        devRef.current = dev;
+        dev.addEventListener?.('gattserverdisconnected', async () => {
+          if (manualDiscRef.current) return;
+          logEvent('warn', 'obd', 'OBD disconnected — attempting auto-reconnect');
+          for (let attempt = 1; attempt <= 4; attempt++) {
+            if (manualDiscRef.current) return;
+            await new Promise(r => setTimeout(r, attempt * 1200));
+            try {
+              await connectGattDevice(dev);
+              setErr('');
+              return;
+            } catch { /* retry */ }
+          }
+          setErr('Bluetooth disconnected. Tap Connect to reconnect.');
+          setSource(null);
+        });
       }
 
-      if (writeChars.length === 0 || notifyChars.length === 0) {
-        throw new Error('No writable + notifiable OBD characteristic found.');
-      }
-      logEvent('info', 'obd', `Connected ${dev.name || 'ELM327 BLE'}`, mapSummary.join(' | '));
-      const g = new GattObd(dev, writeChars, notifyChars, dev.name || 'ELM327 BLE');
-      await g.start();
-      prevFuelRef.current = null;
-      setSwitches([]);
-      setSource(g);
-      setFaults(await g.readFaults());
-      setValidation(await g.validate());
-      const v = await g.readVin?.();
-      if (v) setVin(v);
+      await connectGattDevice(dev);
     } catch (e: any) {
       const detail = typeof e === 'object' && e !== null
         ? `${e.name ?? ''} ${e.code ?? ''} ${e.message ?? ''}`.trim()
@@ -287,6 +313,7 @@ export function ObdProvider({ children }: { children: ReactNode }) {
   };
 
   const disconnect = () => {
+    manualDiscRef.current = true;
     if (timerRef.current) clearInterval(timerRef.current);
     source?.close?.();
     setSource(null);
