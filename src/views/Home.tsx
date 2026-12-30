@@ -5,6 +5,7 @@ import type { Refuel } from '../db';
 import {
   consumptionFor, monthSpent, fmt1, fmtINR,
 } from '../fuel';
+import { IconClose, IconImage, IconPin } from '../components/Icons';
 
 export default function Home({ vehicleId, goLog }: { vehicleId: number; goLog: () => void }) {
   const vehicle = useLiveQuery(() => db.vehicles.where('id').equals(vehicleId).first(), [vehicleId]);
@@ -42,10 +43,11 @@ export default function Home({ vehicleId, goLog }: { vehicleId: number; goLog: (
     <div className="screen">
       <h1>{vehicle.name}</h1>
       {costPerKm != null ? (
-        <>
+        <div className="hero-card">
+          <span className="hero-eyebrow">Cost per km</span>
           <div className="bignum">{fmtINR(0).slice(0, 1)}{fmt1(costPerKm)} <span className="unit">/ km</span></div>
           <p className="basis">{basis}</p>
-        </>
+        </div>
       ) : (
         <p className="sub">No refuels yet — log one to see your cost per km.</p>
       )}
@@ -64,9 +66,9 @@ export default function Home({ vehicleId, goLog }: { vehicleId: number; goLog: (
           {[...all].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 10).map(r => (
             <div key={r.id} className="hrow clickable" onClick={() => setInspecting(r)}>
               <span>{new Date(r.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</span>
-              <span>
+              <span className="hmid">
                 {r.fuel === 'cng' ? 'CNG' : 'Petrol'} {fmt1(r.qty)} {r.fillType === 'full' ? 'full' : 'part'} · {r.odometer} km
-                {(r.photo || r.odoPhoto) ? ' 📷' : ''}
+                {(r.photo || r.odoPhoto) && <IconImage size={14} className="inline-ico" />}
               </span>
               <span>{fmtINR(r.total)}</span>
             </div>
@@ -79,7 +81,9 @@ export default function Home({ vehicleId, goLog }: { vehicleId: number; goLog: (
           <div className="modal" onClick={e => e.stopPropagation()}>
             <div className="cap-head">
               <b>{inspecting.fuel === 'cng' ? 'CNG' : 'Petrol'} · {fmtINR(inspecting.total)}</b>
-              <button type="button" className="ghost-sm" onClick={() => setInspecting(null)}>✕</button>
+              <button type="button" className="ghost-sm ico-btn" aria-label="Close" onClick={() => setInspecting(null)}>
+                <IconClose size={16} />
+              </button>
             </div>
             <p className="hint">
               {new Date(inspecting.createdAt).toLocaleString('en-IN')} · {inspecting.odometer} km ({inspecting.fillType})
@@ -87,8 +91,8 @@ export default function Home({ vehicleId, goLog }: { vehicleId: number; goLog: (
             </p>
             {inspecting.lat != null && inspecting.lng != null && (
               <p className="hint">
-                <a className="tag ok" href={`https://maps.google.com/?q=${inspecting.lat},${inspecting.lng}`} target="_blank" rel="noreferrer">
-                  📍 {inspecting.lat}, {inspecting.lng}
+                <a className="tag ok inline-link" href={`https://maps.google.com/?q=${inspecting.lat},${inspecting.lng}`} target="_blank" rel="noreferrer">
+                  <IconPin size={14} /> {inspecting.lat}, {inspecting.lng}
                 </a>
               </p>
             )}

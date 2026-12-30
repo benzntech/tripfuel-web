@@ -7,6 +7,7 @@ import LogRefuel from './views/LogRefuel';
 import Fuel from './views/Fuel';
 import Live from './views/Live';
 import Setup from './views/Setup';
+import { IconActivity, IconFuel, IconGauge, IconHome } from './components/Icons';
 
 type Tab = 'home' | 'log' | 'fuel' | 'live';
 
@@ -19,11 +20,11 @@ export default function App() {
 
   const active = vehicleId && vehicles.some(v => v.id === vehicleId) ? vehicleId : vehicles[0].id!;
 
-  const nav: { key: Tab; label: string }[] = [
-    { key: 'home', label: 'Home' },
-    { key: 'log', label: 'Log refuel' },
-    { key: 'fuel', label: 'Fuel' },
-    { key: 'live', label: 'Live' },
+  const nav: { key: Tab; label: string; icon: React.ReactNode }[] = [
+    { key: 'home', label: 'Home', icon: <IconHome size={19} /> },
+    { key: 'log', label: 'Log refuel', icon: <IconFuel size={19} /> },
+    { key: 'fuel', label: 'Fuel', icon: <IconGauge size={19} /> },
+    { key: 'live', label: 'Live', icon: <IconActivity size={19} /> },
   ];
 
   return (
@@ -39,10 +40,11 @@ export default function App() {
         {tab === 'fuel' && <Fuel vehicleId={active} />}
         {tab === 'live' && <Live vehicleId={active} />}
       </main>
-      <nav>
+      <nav aria-label="Primary">
         {nav.map(t => (
           <button key={t.key} className={tab === t.key ? 'on' : ''} onClick={() => setTab(t.key)}>
-            {t.label}
+            {t.icon}
+            <span>{t.label}</span>
           </button>
         ))}
       </nav>

@@ -4,6 +4,7 @@ import { db } from '../db';
 import type { Fuel, Refuel } from '../db';
 import { kmPerUnitLabel, qtyLabel, fmt1, fmtINR } from '../fuel';
 import { prepareImageDataUrl, scanOdometerImage, scanPumpImage } from '../ocr';
+import { IconCamera, IconCheck, IconClose, IconPin, IconRotate, IconUpload } from '../components/Icons';
 
 type OcrField = 'qty' | 'price' | 'odo' | 'station' | 'fuel';
 
@@ -267,19 +268,19 @@ export default function LogRefuel({ vehicleId, onSaved }: { vehicleId: number; o
         {!photo ? (
           <div className="cap-actions">
             <button type="button" className="cap-btn primary" onClick={() => pumpCamRef.current?.click()}>
-              📷 Take photo
+              <IconCamera size={16} /> <span>Take photo</span>
             </button>
             <button type="button" className="cap-btn" onClick={() => pumpFileRef.current?.click()}>
-              📁 Upload / Screenshot
+              <IconUpload size={16} /> <span>Upload</span>
             </button>
           </div>
         ) : (
           <div className="cap-preview">
             <img src={photo} alt="Pump meter or receipt" />
             <div className="cap-toolbar">
-              <button type="button" className="ghost-sm" onClick={() => void rotatePump()}>↻ Rotate</button>
-              <button type="button" className="ghost-sm" onClick={() => pumpFileRef.current?.click()}>📁 Replace</button>
-              <button type="button" className="ghost-sm danger" onClick={removePump}>✕ Remove</button>
+              <button type="button" className="ghost-sm" onClick={() => void rotatePump()}><IconRotate size={14} /> Rotate</button>
+              <button type="button" className="ghost-sm" onClick={() => pumpFileRef.current?.click()}><IconUpload size={14} /> Replace</button>
+              <button type="button" className="ghost-sm danger" onClick={removePump}><IconClose size={14} /> Remove</button>
             </div>
           </div>
         )}
@@ -300,19 +301,19 @@ export default function LogRefuel({ vehicleId, onSaved }: { vehicleId: number; o
         {!odoPhoto ? (
           <div className="cap-actions">
             <button type="button" className="cap-btn" onClick={() => odoCamRef.current?.click()}>
-              📷 Take photo
+              <IconCamera size={16} /> <span>Take photo</span>
             </button>
             <button type="button" className="cap-btn" onClick={() => odoFileRef.current?.click()}>
-              📁 Upload / Screenshot
+              <IconUpload size={16} /> <span>Upload</span>
             </button>
           </div>
         ) : (
           <div className="cap-preview">
             <img src={odoPhoto} alt="Odometer" />
             <div className="cap-toolbar">
-              <button type="button" className="ghost-sm" onClick={() => void rotateOdo()}>↻ Rotate</button>
-              <button type="button" className="ghost-sm" onClick={() => odoFileRef.current?.click()}>📁 Replace</button>
-              <button type="button" className="ghost-sm danger" onClick={removeOdo}>✕ Remove</button>
+              <button type="button" className="ghost-sm" onClick={() => void rotateOdo()}><IconRotate size={14} /> Rotate</button>
+              <button type="button" className="ghost-sm" onClick={() => odoFileRef.current?.click()}><IconUpload size={14} /> Replace</button>
+              <button type="button" className="ghost-sm danger" onClick={removeOdo}><IconClose size={14} /> Remove</button>
             </div>
           </div>
         )}
@@ -404,21 +405,21 @@ export default function LogRefuel({ vehicleId, onSaved }: { vehicleId: number; o
       )}
 
       <div className="locrow">
-        <span className="lbl">Location</span>
+        <span className="lbl"><IconPin size={15} /> Location</span>
         {loc ? (
           <a
-            className="tag ok"
+            className="tag ok inline-link"
             href={`https://maps.google.com/?q=${loc.lat},${loc.lng}`}
             target="_blank"
             rel="noreferrer"
           >
-            ✓ {loc.lat}, {loc.lng}
+            <IconCheck size={14} /> {loc.lat}, {loc.lng}
           </a>
         ) : (
           <span className="tag">{locLoading ? 'Getting GPS…' : 'GPS unavailable'}</span>
         )}
         <button type="button" className="ghost-sm" onClick={grabGps} disabled={locLoading}>
-          ↻ Refresh
+          <IconRotate size={13} /> Refresh
         </button>
       </div>
 
