@@ -5,6 +5,7 @@ import type { Fuel, PaymentMethod, Refuel } from '../db';
 import { fmt1, fmtINR, kmPerUnitLabel, qtyLabel } from '../fuel';
 import { estimateFuelNeedlePct, prepareImageDataUrl, scanOdometerImage, scanPumpImage } from '../ocr';
 import { fetchNearbyPumps, haversineMeters, type NearbyPump } from '../geo';
+import { extractImageExif } from '../exif';
 import { useObd } from '../obdContext';
 import {
   IconCamera, IconCheck, IconClose, IconFuel, IconPin, IconRotate, IconUpload,
@@ -70,6 +71,7 @@ export default function LogRefuel({
   const [nearbyPumps, setNearbyPumps] = useState<NearbyPump[]>([]);
   const [gpsArea, setGpsArea] = useState<string>('');
   const [pumpLookupBusy, setPumpLookupBusy] = useState(false);
+  const [exifNote, setExifNote] = useState<string>('');
 
   // Photos & OCR
   const [photo, setPhoto] = useState<string | undefined>(undefined);
@@ -220,9 +222,26 @@ export default function LogRefuel({
     }
   };
 
+  const applyFileExif = async (f: File) => {
+    const exif = await extractImageExif(f);
+    const notes: string[] = [];
+    if (exif.takenAt) {
+      setDateTime(exif.takenAt);
+      notes.push(`Time ${exif.takenAt.replace('T', ' ')}`);
+    }
+    if (exif.lat != null && exif.lng != null) {
+      setLoc({ lat: exif.lat, lng: exif.lng });
+      notes.push(`GPS ${exif.lat}, ${exif.lng}`);
+    }
+    if (notes.length > 0) {
+      setExifNote(`From photo (${exif.source.toUpperCase()}): ${notes.join(' · ')}`);
+    }
+  };
+
   const handlePumpFile = async (f: File | null) => {
     if (!f) return;
     setScanSheet(null);
+    void applyFileExif(f);
     const dataUrl = await prepareImageDataUrl(f, 1000, 0);
     setPhoto(dataUrl);
     void runPumpOcr(dataUrl);
@@ -231,6 +250,7 @@ export default function LogRefuel({
   const handleOdoFile = async (f: File | null) => {
     if (!f) return;
     setScanSheet(null);
+    void applyFileExif(f);
     const dataUrl = await prepareImageDataUrl(f, 1000, 0);
     setOdoPhoto(dataUrl);
     void runOdoOcr(dataUrl);
@@ -399,6 +419,7 @@ export default function LogRefuel({
                 <ScanStatus state={odoScan} />
               </div>
             </div>
+            {exifNote && <p className="hint ok" style={{ marginTop: 4 }}>{exifNote}</p>}
           </div>
 
           <div className="wiz-foot">
