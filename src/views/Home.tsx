@@ -1,94 +1,246 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db';
-import type { Refuel } from '../db';
-import {
-  consumptionFor, monthSpent, fmt1, fmtINR,
-} from '../fuel';
-import { IconClose, IconImage, IconPin } from '../components/Icons';
+import type { Fuel, Refuel } from '../db';
+import { consumptionFor, fmt1, fmtINR, kmPerUnitLabel } from '../fuel';
+import { IconClose, IconFuel, IconImage, IconPin } from '../components/Icons';
 
-export default function Home({ vehicleId, goLog }: { vehicleId: number; goLog: () => void }) {
+type Range = 'all' | 'daily' | 'weekly' | 'monthly';
+
+export default function Home({
+  vehicleId,
+  goLog,
+}: {
+  vehicleId: number;
+  goLog: (station?: string) => void;
+}) {
   const vehicle = useLiveQuery(() => db.vehicles.where('id').equals(vehicleId).first(), [vehicleId]);
   const refuels = useLiveQuery(() => db.refuels.where('vehicleId').equals(vehicleId).toArray(), [vehicleId]);
+  const [range, setRange] = useState<Range>('monthly');
   const [inspecting, setInspecting] = useState<Refuel | null>(null);
 
-  if (!vehicle) return <div className="screen"><p>Loading…</p></div>;
-  const all = refuels ?? [];
+  const all = useMemo(() => refuels ?? [], [refuels]);
 
-  // One number per screen (spec §2): blended ₹/km across this vehicle's fuels.
+  // Per-fill mileage map for full fills (distance since previous full fill of same fuel / qty)
+  const fillMileage = useMemo(() => {
+    const map = new Map<number, number>();
+    const byFuel: Record<Fuel, Refuel[]> = { cng: [], petrol: [] };
+    for (const r of all) byFuel[r.fuel].push(r);
+    for (const f of ['cng', 'petrol'] as Fuel[]) {
+      const sorted = byFuel[f].slice().sort((a, b) => a.odometer - b.odometer);
+      let prevFull: Refuel | null = null;
+      for (const r of sorted) {
+        if (r.fillType === 'full') {
+          if (prevFull && r.odometer > prevFull.odometer && r.qty > 0 && r.id != null) {
+            map.set(r.id, (r.odometer - prevFull.odometer) / r.qty);
+          }
+          prevFull = r;
+        }
+      }
+    }
+    return map;
+  }, [all]);
+
+  if (!vehicle) return <div className="screen"><p className="sub">Loading…</p></div>;
+
+  const now = new Date();
+  const thisMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const prevDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const prevMonthKey = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}`;
+  const thisMonthLabel = now.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+  const prevMonthLabel = prevDate.toLocaleDateString('en-IN', { month: 'short' });
+
+  const thisMonthFills = all.filter(r => r.createdAt.slice(0, 7) === thisMonthKey);
+  const prevMonthFills = all.filter(r => r.createdAt.slice(0, 7) === prevMonthKey);
+  const spentThisMonth = thisMonthFills.reduce((s, r) => s + r.total, 0);
+  const spentPrevMonth = prevMonthFills.reduce((s, r) => s + r.total, 0);
+  const spentDelta = spentThisMonth - spentPrevMonth;
+
+  const primaryFuel: Fuel = vehicle.fuels[0] ?? 'cng';
   const cng = vehicle.fuels.includes('cng') ? consumptionFor('cng', all) : null;
   const pet = vehicle.fuels.includes('petrol') ? consumptionFor('petrol', all) : null;
-  const spent = monthSpent(all);
-  const kmCng = cng && all.length ? distSinceLastN(all, 'cng', 3) : 0;
-  const kmPet = pet && all.length ? distSinceLastN(all, 'petrol', 3) : 0;
-  const kmRecent = kmCng + kmPet;
+  const activeCons = primaryFuel === 'cng' ? (cng ?? pet) : (pet ?? cng);
 
-  let costPerKm: number | null = null;
-  let basis: string | null = null;
-  if (kmRecent > 0 && ((cng?.kind === 'measured' ? 1 : 0) + (pet?.kind === 'measured' ? 1 : 0)) > 0) {
-    let cost = 0, km = 0;
-    if (cng && cng.kind === 'measured' && kmCng > 0) { cost += kmCng * (cng.lastUnitPrice ?? 0) / cng.value; km += kmCng; }
-    if (pet && pet.kind === 'measured' && kmPet > 0) { cost += kmPet * (pet.lastUnitPrice ?? 0) / pet.value; km += kmPet; }
-    if (km > 0) { costPerKm = cost / km; basis = 'from your measured consumption'; }
-  }
-  if (costPerKm == null) {
-    // fall back to price / typical, labelled estimated
-    if (cng?.lastUnitPrice) { costPerKm = cng.lastUnitPrice / cng.value; basis = 'estimated — log full refuels to measure yours'; }
-    else if (pet?.lastUnitPrice) { costPerKm = pet.lastUnitPrice / pet.value; basis = 'estimated — log full refuels to measure yours'; }
-  }
+  const sortedDesc = all.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const recentStation = sortedDesc.find(r => r.station?.trim());
 
-  const latest = [...all].sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+  // Build cumulative spend series for current vs previous window
+  const chart = buildCumulativeSeries(all, range, now);
 
   return (
-    <div className="screen">
-      <h1>{vehicle.name}</h1>
-      {costPerKm != null ? (
-        <div className="hero-card">
-          <span className="hero-eyebrow">Cost per km</span>
-          <div className="bignum">{fmtINR(0).slice(0, 1)}{fmt1(costPerKm)} <span className="unit">/ km</span></div>
-          <p className="basis">{basis}</p>
+    <div className="screen home-screen">
+      {/* Top vehicle & fuel header */}
+      <div className="home-head">
+        <div>
+          <h1>{vehicle.plate || vehicle.name}</h1>
+          <p className="home-sub">
+            {vehicle.name} · {vehicle.fuels.map(f => f.toUpperCase()).join(' + ')}
+          </p>
         </div>
-      ) : (
-        <p className="sub">No refuels yet — log one to see your cost per km.</p>
-      )}
-
-      <div className="statgrid">
-        <Stat label="Spent (30d)" value={fmtINR(spent)} />
-        <Stat label="Refuels" value={String(all.length)} />
-        {latest && <Stat label="Last fill" value={`${latest.fuel === 'cng' ? 'CNG' : 'Petrol'} · ${fmtINR(latest.total)}`} />}
+        <span className="fuel-pill">{primaryFuel === 'cng' ? 'CNG' : 'PETROL'}</span>
       </div>
 
-      <button className="cta" onClick={goLog}>+ Log a refuel</button>
+      {/* Dual KPI Row (Spent + Average Mileage) */}
+      <div className="kpi-row">
+        <div className="kpi-card">
+          <span className="kpi-lbl">Spent in {thisMonthLabel}</span>
+          <div className="kpi-val">{fmtINR(Math.round(spentThisMonth))}</div>
+          <span className={`kpi-delta ${spentDelta > 0 ? 'warn' : 'ok'}`}>
+            {spentPrevMonth > 0
+              ? `${spentDelta >= 0 ? '+' : ''}${fmtINR(Math.round(spentDelta))} vs ${prevMonthLabel}`
+              : `${thisMonthFills.length} fill${thisMonthFills.length === 1 ? '' : 's'} this mo`}
+          </span>
+        </div>
 
-      {all.length > 0 && (
-        <details className="history">
-          <summary>History ({all.length})</summary>
-          {[...all].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 10).map(r => (
-            <div key={r.id} className="hrow clickable" onClick={() => setInspecting(r)}>
-              <span>{new Date(r.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</span>
-              <span className="hmid">
-                {r.fuel === 'cng' ? 'CNG' : 'Petrol'} {fmt1(r.qty)} {r.fillType === 'full' ? 'full' : 'part'} · {r.odometer} km
-                {(r.photo || r.odoPhoto) && <IconImage size={14} className="inline-ico" />}
-              </span>
-              <span>{fmtINR(r.total)}</span>
-            </div>
+        <div className="kpi-card">
+          <span className="kpi-lbl">Average Mileage</span>
+          <div className="kpi-val">
+            {activeCons ? (
+              <>
+                {fmt1(activeCons.value)} <span className="kpi-unit">{kmPerUnitLabel(activeCons.fuel)}</span>
+              </>
+            ) : (
+              '—'
+            )}
+          </div>
+          <span className="kpi-delta ok">
+            {activeCons?.kind === 'measured'
+              ? 'Measured (full-tank rule)'
+              : 'Estimated — log full fills'}
+          </span>
+        </div>
+      </div>
+
+      {/* Cumulative Spend Chart */}
+      <div className="chart-card">
+        <svg viewBox="0 0 320 120" className="cum-svg" role="img" aria-label="Cumulative fuel spend chart">
+          <defs>
+            <linearGradient id="cumFill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.32" />
+              <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.0" />
+            </linearGradient>
+          </defs>
+          {/* subtle horizontal grid */}
+          {[25, 60, 95].map(y => (
+            <line key={y} x1="0" y1={y} x2="320" y2={y} stroke="rgba(148,163,184,0.12)" strokeWidth="1" />
           ))}
-        </details>
+          {chart.prevPath && (
+            <path d={chart.prevPath} fill="none" stroke="rgba(148,163,184,0.4)" strokeWidth="1.8" strokeDasharray="4 4" />
+          )}
+          {chart.currArea && <path d={chart.currArea} fill="url(#cumFill)" />}
+          {chart.currPath && (
+            <path d={chart.currPath} fill="none" stroke="#38bdf8" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+          )}
+        </svg>
+        <div className="chart-legend">
+          <span className="leg-item"><i className="leg-dot curr" /> Current</span>
+          <span className="leg-item"><i className="leg-dot prev" /> Previous</span>
+          <span className="leg-max">Peak {fmtINR(Math.round(chart.maxVal))}</span>
+        </div>
+        <div className="range-pills">
+          {(['all', 'daily', 'weekly', 'monthly'] as Range[]).map(r => (
+            <button
+              key={r}
+              type="button"
+              className={range === r ? 'rpill on' : 'rpill'}
+              onClick={() => setRange(r)}
+            >
+              {r[0].toUpperCase() + r.slice(1)}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Recently Visited Station Quick-Add */}
+      {recentStation?.station && (
+        <div className="sec-block">
+          <div className="sec-head">
+            <h3>Recently Visited</h3>
+          </div>
+          <div className="visited-card">
+            <div className="visited-ico"><IconFuel size={18} /></div>
+            <div className="visited-info">
+              <b>{recentStation.station}</b>
+              <span>
+                {recentStation.lat != null
+                  ? `${recentStation.lat}, ${recentStation.lng}`
+                  : `${recentStation.fuel.toUpperCase()} · ${fmtINR(recentStation.unitPrice)}/${recentStation.fuel === 'cng' ? 'kg' : 'L'}`}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="ghost-sm"
+              onClick={() => goLog(recentStation.station)}
+            >
+              + Add
+            </button>
+          </div>
+        </div>
       )}
 
+      {/* Recent Transactions */}
+      <div className="sec-block">
+        <div className="sec-head">
+          <h3>Recent Transactions</h3>
+          <span className="sec-meta">{all.length} total</span>
+        </div>
+        {all.length === 0 ? (
+          <div className="empty-card">
+            <p className="sub">No refuels logged yet. Tap <b>+ Add Expense</b> below to scan a receipt or log your first fill.</p>
+          </div>
+        ) : (
+          <div className="tx-list">
+            <div className="tx-month-bar">
+              <span>{now.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })}</span>
+              <span>TOTAL SPENT {fmtINR(spentThisMonth)}</span>
+            </div>
+            {sortedDesc.slice(0, 12).map(r => {
+              const mpg = r.id != null ? fillMileage.get(r.id) : undefined;
+              return (
+                <div key={r.id} className="tx-row" onClick={() => setInspecting(r)}>
+                  <div className="tx-left">
+                    <b className="tx-title">
+                      {r.station || (r.fuel === 'cng' ? 'CNG Refuel' : 'Petrol Refuel')}
+                      {(r.photo || r.odoPhoto) && <IconImage size={13} className="inline-ico" />}
+                    </b>
+                    <span className="tx-time">{timeAgo(r.createdAt)} · {r.odometer} km</span>
+                  </div>
+                  <div className="tx-right">
+                    <b className="tx-amt">{fmtINR(r.total)}</b>
+                    <span className="tx-eff">
+                      {r.fuel === 'cng' ? 'CNG' : 'Petrol'} ·{' '}
+                      {mpg != null ? `${fmt1(mpg)} ${kmPerUnitLabel(r.fuel)}` : r.fillType}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Floating Add Expense Pill */}
+      <button type="button" className="fab-pill" onClick={() => goLog()}>
+        + Add Expense
+      </button>
+
+      {/* Inspection Modal for Photo / GPS */}
       {inspecting && (
         <div className="modal-bg" onClick={() => setInspecting(null)}>
           <div className="modal" onClick={e => e.stopPropagation()}>
             <div className="cap-head">
-              <b>{inspecting.fuel === 'cng' ? 'CNG' : 'Petrol'} · {fmtINR(inspecting.total)}</b>
+              <b>{inspecting.station || (inspecting.fuel === 'cng' ? 'CNG' : 'Petrol')} · {fmtINR(inspecting.total)}</b>
               <button type="button" className="ghost-sm ico-btn" aria-label="Close" onClick={() => setInspecting(null)}>
                 <IconClose size={16} />
               </button>
             </div>
             <p className="hint">
               {new Date(inspecting.createdAt).toLocaleString('en-IN')} · {inspecting.odometer} km ({inspecting.fillType})
-              {inspecting.station ? ` · ${inspecting.station}` : ''}
+              {inspecting.paymentMethod ? ` · ${inspecting.paymentMethod}` : ''}
             </p>
+            {inspecting.cityPct != null && (
+              <p className="hint">Drive split: {inspecting.cityPct}% City / {100 - inspecting.cityPct}% Highway · {inspecting.passengers ?? 1} in car</p>
+            )}
             {inspecting.lat != null && inspecting.lng != null && (
               <p className="hint">
                 <a className="tag ok inline-link" href={`https://maps.google.com/?q=${inspecting.lat},${inspecting.lng}`} target="_blank" rel="noreferrer">
@@ -106,15 +258,64 @@ export default function Home({ vehicleId, goLog }: { vehicleId: number; goLog: (
   );
 }
 
-function distSinceLastN(refuels: import('../db').Refuel[], fuel: string, n: number): number {
-  const list = refuels.filter(r => r.fuel === fuel).sort((a, b) => a.odometer - b.odometer);
-  const tail = list.slice(-n);
-  if (tail.length < 2) return 0;
-  return tail[tail.length - 1].odometer - tail[0].odometer;
+function timeAgo(iso: string): string {
+  const diffMs = Date.now() - new Date(iso).getTime();
+  const mins = Math.max(1, Math.floor(diffMs / 60000));
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs} hour${hrs === 1 ? '' : 's'} ago`;
+  const days = Math.floor(hrs / 24);
+  if (days < 30) return `${days} day${days === 1 ? '' : 's'} ago`;
+  return new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
 }
 
-function Stat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="stat"><span className="slbl">{label}</span><span className="sval">{value}</span></div>
-  );
+function buildCumulativeSeries(refuels: Refuel[], range: Range, now: Date) {
+  const W = 320, H = 110, PAD_TOP = 10;
+  let days = 30;
+  if (range === 'daily') days = 1;
+  else if (range === 'weekly') days = 7;
+  else if (range === 'all') days = 90;
+
+  const endMs = now.getTime();
+  const startMs = endMs - days * 86400_000;
+  const prevStartMs = startMs - days * 86400_000;
+
+  const buckets = 16;
+  const curr = new Array<number>(buckets).fill(0);
+  const prev = new Array<number>(buckets).fill(0);
+
+  for (const r of refuels) {
+    const t = new Date(r.createdAt).getTime();
+    if (t >= startMs && t <= endMs) {
+      const idx = Math.min(buckets - 1, Math.max(0, Math.floor(((t - startMs) / (endMs - startMs)) * buckets)));
+      curr[idx] += r.total;
+    } else if (t >= prevStartMs && t < startMs) {
+      const idx = Math.min(buckets - 1, Math.max(0, Math.floor(((t - prevStartMs) / (startMs - prevStartMs)) * buckets)));
+      prev[idx] += r.total;
+    }
+  }
+
+  for (let i = 1; i < buckets; i++) {
+    curr[i] += curr[i - 1];
+    prev[i] += prev[i - 1];
+  }
+
+  const maxVal = Math.max(100, ...curr, ...prev);
+  const toPts = (arr: number[]) =>
+    arr.map((v, i) => {
+      const x = (i / (buckets - 1)) * W;
+      const y = H - (v / maxVal) * (H - PAD_TOP);
+      return [x, y] as const;
+    });
+
+  const cPts = toPts(curr);
+  const pPts = toPts(prev);
+  const line = (pts: readonly (readonly [number, number])[]) =>
+    pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+
+  const currPath = line(cPts);
+  const prevPath = prev[buckets - 1] > 0 ? line(pPts) : '';
+  const currArea = `${currPath} L${W},${H} L0,${H} Z`;
+
+  return { currPath, currArea, prevPath, maxVal };
 }

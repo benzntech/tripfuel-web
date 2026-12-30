@@ -15,10 +15,16 @@ export default function App() {
   const vehicles = useLiveQuery(() => db.vehicles.orderBy('name').toArray(), []) ?? [];
   const [tab, setTab] = useState<Tab>('home');
   const [vehicleId, setVehicleId] = useState<number>(0);
+  const [presetStation, setPresetStation] = useState<string>('');
 
   if (vehicles.length === 0) return <Setup onDone={id => setVehicleId(id)} />;
 
   const active = vehicleId && vehicles.some(v => v.id === vehicleId) ? vehicleId : vehicles[0].id!;
+
+  const goLog = (station?: string) => {
+    setPresetStation(station ?? '');
+    setTab('log');
+  };
 
   const nav: { key: Tab; label: string; icon: React.ReactNode }[] = [
     { key: 'home', label: 'Home', icon: <IconHome size={19} /> },
@@ -35,8 +41,15 @@ export default function App() {
         </select>
       )}
       <main>
-        {tab === 'home' && <Home vehicleId={active} goLog={() => setTab('log')} />}
-        {tab === 'log' && <LogRefuel vehicleId={active} onSaved={() => setTab('home')} />}
+        {tab === 'home' && <Home vehicleId={active} goLog={goLog} />}
+        {tab === 'log' && (
+          <LogRefuel
+            vehicleId={active}
+            initialStation={presetStation}
+            onCancel={() => setTab('home')}
+            onSaved={() => { setPresetStation(''); setTab('home'); }}
+          />
+        )}
         {tab === 'fuel' && <Fuel vehicleId={active} />}
         {tab === 'live' && <Live vehicleId={active} />}
       </main>

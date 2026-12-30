@@ -1,49 +1,82 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db';
-import type { Fuel, Refuel } from '../db';
-import { kmPerUnitLabel, qtyLabel, fmt1, fmtINR } from '../fuel';
+import type { Fuel, PaymentMethod, Refuel } from '../db';
+import { fmt1, fmtINR, kmPerUnitLabel, qtyLabel } from '../fuel';
 import { prepareImageDataUrl, scanOdometerImage, scanPumpImage } from '../ocr';
-import { IconCamera, IconCheck, IconClose, IconPin, IconRotate, IconUpload } from '../components/Icons';
+import {
+  IconCamera, IconCheck, IconClose, IconFuel, IconPin, IconRotate, IconUpload,
+} from '../components/Icons';
 
-type OcrField = 'qty' | 'price' | 'odo' | 'station' | 'fuel';
+type Step = 1 | 2 | 3 | 4;
+type Step2Mode = 'price' | 'qty';
 
-interface CaptureState {
+const PAYMENTS: PaymentMethod[] = ['UPI', 'Credit Card', 'Debit Card', 'Online Payment', 'Cash'];
+
+interface ScanState {
   status: 'idle' | 'scanning' | 'done' | 'empty' | 'error';
   pct: number;
   note: string;
 }
+const IDLE_SCAN: ScanState = { status: 'idle', pct: 0, note: '' };
 
-const IDLE_CAPTURE: CaptureState = { status: 'idle', pct: 0, note: '' };
-
-export default function LogRefuel({ vehicleId, onSaved }: { vehicleId: number; onSaved: () => void }) {
+export default function LogRefuel({
+  vehicleId,
+  initialStation = '',
+  onCancel,
+  onSaved,
+}: {
+  vehicleId: number;
+  initialStation?: string;
+  onCancel?: () => void;
+  onSaved: () => void;
+}) {
   const vehicle = useLiveQuery(() => db.vehicles.where('id').equals(vehicleId).first(), [vehicleId]);
   const refuels = useLiveQuery(() => db.refuels.where('vehicleId').equals(vehicleId).toArray(), [vehicleId]);
   const fuels: Fuel[] = vehicle?.fuels ?? ['cng'];
 
+  const [step, setStep] = useState<Step>(1);
   const [fuel, setFuel] = useState<Fuel>(fuels[0]);
   useEffect(() => { if (vehicle && !vehicle.fuels.includes(fuel)) setFuel(vehicle.fuels[0]); }, [vehicle, fuel]);
 
-  const [qty, setQty] = useState('');
-  const [price, setPrice] = useState('');
-  const [odo, setOdo] = useState('');
+  // Core numeric fields
+  const [totalStr, setTotalStr] = useState('');
+  const [priceStr, setPriceStr] = useState('');
+  const [qtyStr, setQtyStr] = useState('');
+  const [step2Mode, setStep2Mode] = useState<Step2Mode>('price');
+  const [odoStr, setOdoStr] = useState('');
   const [fillType, setFillType] = useState<'full' | 'partial'>('full');
-  const [station, setStation] = useState('');
+
+  // Additional & Advanced details
+  const [station, setStation] = useState(initialStation);
+  const [stationSheet, setStationSheet] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('UPI');
+  const [paySheet, setPaySheet] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [cityPct, setCityPct] = useState(50);
+  const [passengers, setPassengers] = useState(1);
+  const [dateTime, setDateTime] = useState(() => toLocalInputValue(new Date()));
+
+  // GPS
   const [loc, setLoc] = useState<{ lat: number; lng: number } | null>(null);
   const [locLoading, setLocLoading] = useState(false);
 
+  // Photos & OCR
   const [photo, setPhoto] = useState<string | undefined>(undefined);
   const [odoPhoto, setOdoPhoto] = useState<string | undefined>(undefined);
-  const [pumpScan, setPumpScan] = useState<CaptureState>(IDLE_CAPTURE);
-  const [odoScan, setOdoScan] = useState<CaptureState>(IDLE_CAPTURE);
-  const [ocrTotal, setOcrTotal] = useState<number | undefined>(undefined);
-  const [ocrFields, setOcrFields] = useState<Set<OcrField>>(new Set());
-
+  const [pumpScan, setPumpScan] = useState<ScanState>(IDLE_SCAN);
+  const [odoScan, setOdoScan] = useState<ScanState>(IDLE_SCAN);
+  const [scanSheet, setScanSheet] = useState<'pump' | 'odo' | null>(null);
   const [err, setErr] = useState('');
+
   const pumpCamRef = useRef<HTMLInputElement>(null);
   const pumpFileRef = useRef<HTMLInputElement>(null);
   const odoCamRef = useRef<HTMLInputElement>(null);
   const odoFileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (initialStation) setStation(initialStation);
+  }, [initialStation]);
 
   const grabGps = useCallback(() => {
     if (!('geolocation' in navigator)) return;
@@ -53,19 +86,15 @@ export default function LogRefuel({ vehicleId, onSaved }: { vehicleId: number; o
         setLoc({ lat: +p.coords.latitude.toFixed(5), lng: +p.coords.longitude.toFixed(5) });
         setLocLoading(false);
       },
-      () => {
-        setLoc(null);
-        setLocLoading(false);
-      },
+      () => { setLoc(null); setLocLoading(false); },
       { enableHighAccuracy: true, timeout: 10000 },
     );
   }, []);
 
   useEffect(() => { grabGps(); }, [grabGps]);
 
-  const lastOdoAny = (refuels ?? [])
-    .slice()
-    .sort((a, b) => b.odometer - a.odometer)[0]?.odometer;
+  const sortedAll = (refuels ?? []).slice().sort((a, b) => b.odometer - a.odometer);
+  const lastOdoAny = sortedAll[0]?.odometer;
 
   const recentStations = Array.from(
     new Set(
@@ -75,64 +104,60 @@ export default function LogRefuel({ vehicleId, onSaved }: { vehicleId: number; o
         .map(r => r.station?.trim())
         .filter((s): s is string => Boolean(s)),
     ),
-  ).slice(0, 3);
+  ).slice(0, 4);
 
-  const markOcr = (fields: OcrField[]) => {
-    if (fields.length === 0) return;
-    setOcrFields(prev => {
-      const next = new Set(prev);
-      fields.forEach(f => next.add(f));
-      return next;
-    });
-  };
+  // Auto-compute missing numeric value cleanly
+  const totalNum = parseFloat(totalStr) || 0;
+  const priceNum = parseFloat(priceStr) || 0;
+  const qtyNum = parseFloat(qtyStr) || 0;
 
-  const clearOcrField = (f: OcrField) => {
-    setOcrFields(prev => {
-      if (!prev.has(f)) return prev;
-      const next = new Set(prev);
-      next.delete(f);
-      return next;
-    });
-  };
+  const resolvedPrice = priceNum > 0
+    ? priceNum
+    : totalNum > 0 && qtyNum > 0
+      ? +(totalNum / qtyNum).toFixed(2)
+      : 0;
+
+  const resolvedQty = qtyNum > 0
+    ? qtyNum
+    : totalNum > 0 && priceNum > 0
+      ? +(totalNum / priceNum).toFixed(2)
+      : 0;
+
+  const resolvedTotal = totalNum > 0
+    ? totalNum
+    : resolvedPrice > 0 && resolvedQty > 0
+      ? +(resolvedPrice * resolvedQty).toFixed(2)
+      : 0;
+
+  const unit = qtyLabel(fuel);
+  const odoNow = parseFloat(odoStr) || 0;
+  const odoTooLow = lastOdoAny != null && odoNow > 0 && odoNow <= lastOdoAny;
+
+  const prevFull = (refuels ?? [])
+    .filter(r => r.fuel === fuel && r.fillType === 'full' && r.odometer < (odoNow || Infinity))
+    .sort((a, b) => b.odometer - a.odometer)[0];
+  const previewKm = prevFull && odoNow > prevFull.odometer ? odoNow - prevFull.odometer : 0;
+  const preview = prevFull && resolvedQty > 0 && previewKm > 5 ? previewKm / resolvedQty : undefined;
 
   const runPumpOcr = async (dataUrl: string) => {
-    setPumpScan({ status: 'scanning', pct: 0, note: 'Reading pump meter…' });
+    setPumpScan({ status: 'scanning', pct: 0, note: 'Reading receipt / meter…' });
     try {
       const res = await scanPumpImage(dataUrl, pct =>
-        setPumpScan({ status: 'scanning', pct, note: `Reading pump meter… ${pct}%` }),
+        setPumpScan({ status: 'scanning', pct, note: `Reading receipt / meter… ${pct}%` }),
       );
-      const filled: OcrField[] = [];
-      const labels: string[] = [];
-
-      if (res.fuel && fuels.includes(res.fuel)) {
-        setFuel(res.fuel);
-        filled.push('fuel');
-      }
-      if (res.qty != null && !qty) {
-        setQty(String(res.qty));
-        filled.push('qty');
-        labels.push('qty');
-      }
-      if (res.unitPrice != null && !price) {
-        setPrice(String(res.unitPrice));
-        filled.push('price');
-        labels.push('price');
-      }
-      if (res.station && !station) {
-        setStation(res.station);
-        filled.push('station');
-        labels.push('station');
-      }
-      if (res.total != null) setOcrTotal(res.total);
-
-      markOcr(filled);
-      if (labels.length > 0) {
-        setPumpScan({ status: 'done', pct: 100, note: `Auto-filled ${labels.join(', ')} — verify below` });
+      const hit: string[] = [];
+      if (res.fuel && fuels.includes(res.fuel)) setFuel(res.fuel);
+      if (res.total != null && !totalStr) { setTotalStr(String(res.total)); hit.push('total'); }
+      if (res.unitPrice != null && !priceStr) { setPriceStr(String(res.unitPrice)); hit.push('price'); }
+      if (res.qty != null && !qtyStr) { setQtyStr(String(res.qty)); hit.push('qty'); }
+      if (res.station && !station) { setStation(res.station); hit.push('station'); }
+      if (hit.length > 0) {
+        setPumpScan({ status: 'done', pct: 100, note: `Auto-filled ${hit.join(', ')} — verify` });
       } else {
-        setPumpScan({ status: 'empty', pct: 100, note: 'Photo saved — enter numbers manually if unclear' });
+        setPumpScan({ status: 'empty', pct: 100, note: 'Photo saved — enter numbers manually' });
       }
     } catch {
-      setPumpScan({ status: 'error', pct: 0, note: 'Photo saved — OCR unavailable, enter manually' });
+      setPumpScan({ status: 'error', pct: 0, note: 'Photo saved — enter numbers manually' });
     }
   };
 
@@ -142,28 +167,28 @@ export default function LogRefuel({ vehicleId, onSaved }: { vehicleId: number; o
       const res = await scanOdometerImage(dataUrl, lastOdoAny, pct =>
         setOdoScan({ status: 'scanning', pct, note: `Reading odometer… ${pct}%` }),
       );
-      if (res.odometer != null && !odo) {
-        setOdo(String(res.odometer));
-        markOcr(['odo']);
+      if (res.odometer != null && !odoStr) {
+        setOdoStr(String(res.odometer));
         setOdoScan({ status: 'done', pct: 100, note: `Auto-filled ${res.odometer} km — verify` });
       } else {
         setOdoScan({ status: 'empty', pct: 100, note: 'Photo saved — enter odometer manually' });
       }
     } catch {
-      setOdoScan({ status: 'error', pct: 0, note: 'Photo saved — OCR unavailable, enter manually' });
+      setOdoScan({ status: 'error', pct: 0, note: 'Photo saved — enter odometer manually' });
     }
   };
 
   const handlePumpFile = async (f: File | null) => {
     if (!f) return;
+    setScanSheet(null);
     const dataUrl = await prepareImageDataUrl(f, 1000, 0);
     setPhoto(dataUrl);
-    setOcrTotal(undefined);
     void runPumpOcr(dataUrl);
   };
 
   const handleOdoFile = async (f: File | null) => {
     if (!f) return;
+    setScanSheet(null);
     const dataUrl = await prepareImageDataUrl(f, 1000, 0);
     setOdoPhoto(dataUrl);
     void runOdoOcr(dataUrl);
@@ -183,264 +208,465 @@ export default function LogRefuel({ vehicleId, onSaved }: { vehicleId: number; o
     void runOdoOcr(rotated);
   };
 
-  const removePump = () => {
-    setPhoto(undefined);
-    setPumpScan(IDLE_CAPTURE);
-    setOcrTotal(undefined);
-    if (pumpCamRef.current) pumpCamRef.current.value = '';
-    if (pumpFileRef.current) pumpFileRef.current.value = '';
-  };
-
-  const removeOdo = () => {
-    setOdoPhoto(undefined);
-    setOdoScan(IDLE_CAPTURE);
-    if (odoCamRef.current) odoCamRef.current.value = '';
-    if (odoFileRef.current) odoFileRef.current.value = '';
-  };
-
-  const q = parseFloat(qty), pr = parseFloat(price);
-  const total = q > 0 && pr > 0 ? q * pr : 0;
-  const totalMismatch = ocrTotal != null && total > 0 && Math.abs(ocrTotal - total) > 5;
-
-  const odoNow = parseFloat(odo);
-  const odoTooLow = lastOdoAny != null && odoNow > 0 && odoNow <= lastOdoAny;
-
-  // Live consumption preview against the previous full fill of this fuel.
-  const prevFull = (refuels ?? [])
-    .filter(r => r.fuel === fuel && r.fillType === 'full' && r.odometer < (odoNow || Infinity))
-    .sort((a, b) => b.odometer - a.odometer)[0];
-  const previewKm = prevFull && odoNow > prevFull.odometer ? odoNow - prevFull.odometer : 0;
-  const preview = prevFull && q > 0 && previewKm > 5 ? previewKm / q : undefined;
-
   const save = async () => {
     setErr('');
-    if (!(q > 0) || !(pr > 0) || !(odoNow > 0)) {
-      setErr('Quantity, price and odometer are required.');
+    if (!(resolvedTotal > 0) || !(resolvedQty > 0) || !(resolvedPrice > 0)) {
+      setErr('Total amount and price (or quantity) are required.');
+      return;
+    }
+    const finalOdo = odoNow > 0 ? odoNow : (lastOdoAny ?? 0);
+    if (!(finalOdo > 0)) {
+      setErr('Please enter your odometer reading (km).');
+      setStep(3);
       return;
     }
     const rec: Refuel = {
-      vehicleId, fuel, qty: q, unitPrice: pr, total,
-      odometer: odoNow, fillType,
+      vehicleId,
+      fuel,
+      qty: resolvedQty,
+      unitPrice: resolvedPrice,
+      total: resolvedTotal,
+      odometer: finalOdo,
+      fillType: odoNow > 0 ? fillType : 'partial',
       station: station.trim() || undefined,
-      lat: loc?.lat, lng: loc?.lng,
+      paymentMethod,
+      cityPct,
+      passengers,
+      lat: loc?.lat,
+      lng: loc?.lng,
       photo,
       odoPhoto,
-      createdAt: new Date().toISOString(),
+      createdAt: new Date(dateTime).toISOString(),
     };
     await db.refuels.add(rec);
-    removePump();
-    removeOdo();
     onSaved();
   };
 
-  const unit = qtyLabel(fuel);
+  const goBack = () => {
+    if (step > 1) setStep((step - 1) as Step);
+    else onCancel?.();
+  };
 
   return (
-    <div className="screen">
-      <h2>Log a refuel</h2>
+    <div className="screen wiz-screen">
+      {/* Hidden file inputs for Camera + Gallery/Upload */}
+      <input ref={pumpCamRef} type="file" accept="image/*" capture="environment" className="hidden-input"
+        onChange={e => void handlePumpFile(e.target.files?.[0] ?? null)} />
+      <input ref={pumpFileRef} type="file" accept="image/*" className="hidden-input"
+        onChange={e => void handlePumpFile(e.target.files?.[0] ?? null)} />
+      <input ref={odoCamRef} type="file" accept="image/*" capture="environment" className="hidden-input"
+        onChange={e => void handleOdoFile(e.target.files?.[0] ?? null)} />
+      <input ref={odoFileRef} type="file" accept="image/*" className="hidden-input"
+        onChange={e => void handleOdoFile(e.target.files?.[0] ?? null)} />
 
-      {/* Fuel type selector */}
-      <div className="chips">
-        {fuels.map(f => (
+      {/* Top Wizard Header */}
+      <div className="wiz-head">
+        <button type="button" className="ghost-sm ico-btn" aria-label="Back" onClick={goBack}>←</button>
+        <b>Log Fuel</b>
+        <div className="wiz-badges">
+          {vehicle?.plate && <span className="wiz-badge">{vehicle.plate}</span>}
           <button
-            key={f}
             type="button"
-            className={fuel === f ? 'chip on' : 'chip'}
-            onClick={() => { setFuel(f); clearOcrField('fuel'); }}
+            className="wiz-badge fuel"
+            onClick={() => fuels.length > 1 && setFuel(fuel === 'cng' ? 'petrol' : 'cng')}
           >
-            {f === 'cng' ? 'CNG' : 'Petrol'}
+            {fuel === 'cng' ? 'CNG' : 'PETROL'}
           </button>
-        ))}
+        </div>
       </div>
 
-      {/* Industry-standard hybrid capture: Camera OR Upload/Screenshot */}
-      <div className="capbox">
-        <div className="cap-head">
-          <span>1. Pump meter or receipt</span>
-          <span className="cap-sub">Auto-fills qty &amp; price offline</span>
-        </div>
+      {/* 3-segment progress bar */}
+      <div className="wiz-prog" aria-label={`Step ${Math.min(step, 3)} of 3`}>
+        <span className={step >= 1 ? 'on' : ''} />
+        <span className={step >= 2 ? 'on' : ''} />
+        <span className={step >= 3 ? 'on' : ''} />
+      </div>
 
-        <input ref={pumpCamRef} type="file" accept="image/*" capture="environment" className="hidden-input"
-          onChange={e => void handlePumpFile(e.target.files?.[0] ?? null)} />
-        <input ref={pumpFileRef} type="file" accept="image/*" className="hidden-input"
-          onChange={e => void handlePumpFile(e.target.files?.[0] ?? null)} />
-
-        {!photo ? (
-          <div className="cap-actions">
-            <button type="button" className="cap-btn primary" onClick={() => pumpCamRef.current?.click()}>
-              <IconCamera size={16} /> <span>Take photo</span>
+      {/* STEP 1: Total Amount + Station + Payment + Scan Receipt */}
+      {step === 1 && (
+        <div className="wiz-body">
+          <div className="wiz-center">
+            <div className="wiz-ico-circle"><IconFuel size={22} /></div>
+            <button type="button" className="pill-btn" onClick={() => setStationSheet(true)}>
+              {station ? station : '+ Add fuel station'}
             </button>
-            <button type="button" className="cap-btn" onClick={() => pumpFileRef.current?.click()}>
-              <IconUpload size={16} /> <span>Upload</span>
+
+            <div className="big-input-wrap">
+              <span className="big-prefix">₹</span>
+              <input
+                className="big-input"
+                inputMode="decimal"
+                placeholder="00"
+                value={totalStr}
+                onChange={e => setTotalStr(e.target.value)}
+                autoFocus
+              />
+            </div>
+            <span className="big-caption">ENTER TOTAL AMOUNT</span>
+
+            <button type="button" className="pill-btn" onClick={() => setPaySheet(true)}>
+              {paymentMethod} ▾
+            </button>
+
+            {photo && (
+              <div className="wiz-thumb">
+                <img src={photo} alt="Receipt" />
+                <div className="cap-toolbar">
+                  <button type="button" className="ghost-sm" onClick={() => void rotatePump()}><IconRotate size={13} /> Rotate</button>
+                  <button type="button" className="ghost-sm danger" onClick={() => { setPhoto(undefined); setPumpScan(IDLE_SCAN); }}><IconClose size={13} /> Remove</button>
+                </div>
+              </div>
+            )}
+            <ScanStatus state={pumpScan} />
+          </div>
+
+          <div className="wiz-foot">
+            <button type="button" className="cap-btn primary" onClick={() => setScanSheet('pump')}>
+              <IconCamera size={16} /> <span>Scan Receipt</span>
+            </button>
+            <button
+              type="button"
+              className="cta-next"
+              disabled={!(totalNum > 0)}
+              onClick={() => setStep(2)}
+            >
+              Next →
             </button>
           </div>
-        ) : (
-          <div className="cap-preview">
-            <img src={photo} alt="Pump meter or receipt" />
-            <div className="cap-toolbar">
-              <button type="button" className="ghost-sm" onClick={() => void rotatePump()}><IconRotate size={14} /> Rotate</button>
-              <button type="button" className="ghost-sm" onClick={() => pumpFileRef.current?.click()}><IconUpload size={14} /> Replace</button>
-              <button type="button" className="ghost-sm danger" onClick={removePump}><IconClose size={14} /> Remove</button>
+        </div>
+      )}
+
+      {/* STEP 2: Price OR Quantity */}
+      {step === 2 && (
+        <div className="wiz-body">
+          <div className="wiz-center">
+            <span className="top-lbl">{step2Mode === 'price' ? 'QUANTITY' : 'PRICE'}</span>
+            <span className="top-pill">
+              {step2Mode === 'price'
+                ? (resolvedQty > 0 ? `${fmt1(resolvedQty)} ${unit}` : '--')
+                : (resolvedPrice > 0 ? `₹${fmt1(resolvedPrice)} /${unit}` : '--')}
+            </span>
+
+            {step2Mode === 'price' ? (
+              <>
+                <div className="big-input-wrap">
+                  <span className="big-prefix">₹</span>
+                  <input
+                    className="big-input"
+                    inputMode="decimal"
+                    placeholder="00"
+                    value={priceStr}
+                    onChange={e => setPriceStr(e.target.value)}
+                    autoFocus
+                  />
+                  <span className="big-suffix">/{unit}</span>
+                </div>
+                <span className="big-caption">ENTER FUEL PRICE</span>
+              </>
+            ) : (
+              <>
+                <div className="big-input-wrap">
+                  <input
+                    className="big-input"
+                    inputMode="decimal"
+                    placeholder="00"
+                    value={qtyStr}
+                    onChange={e => setQtyStr(e.target.value)}
+                    autoFocus
+                  />
+                  <span className="big-suffix">{unit}</span>
+                </div>
+                <span className="big-caption">ENTER {unit.toUpperCase()} QUANTITY</span>
+              </>
+            )}
+          </div>
+
+          <div className="wiz-foot">
+            <button
+              type="button"
+              className="cap-btn"
+              onClick={() => setStep2Mode(step2Mode === 'price' ? 'qty' : 'price')}
+            >
+              {step2Mode === 'price' ? 'Enter quantity instead' : 'Enter price instead'}
+            </button>
+            <button
+              type="button"
+              className="cta-next"
+              disabled={!(resolvedPrice > 0 && resolvedQty > 0)}
+              onClick={() => setStep(3)}
+            >
+              Next →
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* STEP 3: Odometer Reading */}
+      {step === 3 && (
+        <div className="wiz-body">
+          <div className="wiz-center">
+            <span className="top-lbl">LAST READING</span>
+            <span className="top-pill">{lastOdoAny ?? 'None'}</span>
+
+            <div className="big-input-wrap">
+              <input
+                className="big-input"
+                inputMode="numeric"
+                placeholder="00000"
+                value={odoStr}
+                onChange={e => setOdoStr(e.target.value)}
+                autoFocus
+              />
+              <span className="big-suffix">kms</span>
+            </div>
+            <span className="big-caption">ADD ODOMETER READING</span>
+
+            {odoTooLow && (
+              <p className="hint warn">Lower than last reading ({lastOdoAny} km) — double-check.</p>
+            )}
+
+            <button type="button" className="pill-btn" onClick={() => setScanSheet('odo')}>
+              <IconCamera size={14} /> Scan / Upload Odometer
+            </button>
+
+            {odoPhoto && (
+              <div className="wiz-thumb">
+                <img src={odoPhoto} alt="Odometer" />
+                <div className="cap-toolbar">
+                  <button type="button" className="ghost-sm" onClick={() => void rotateOdo()}><IconRotate size={13} /> Rotate</button>
+                  <button type="button" className="ghost-sm danger" onClick={() => { setOdoPhoto(undefined); setOdoScan(IDLE_SCAN); }}><IconClose size={13} /> Remove</button>
+                </div>
+              </div>
+            )}
+            <ScanStatus state={odoScan} />
+          </div>
+
+          <div className="wiz-foot">
+            <button type="button" className="cap-btn" onClick={() => setStep(4)}>
+              Skip →
+            </button>
+            <button
+              type="button"
+              className="cta-next"
+              disabled={!(odoNow > 0)}
+              onClick={() => setStep(4)}
+            >
+              Next →
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* STEP 4: Additional Details + Advanced Options + Save */}
+      {step === 4 && (
+        <div className="wiz-review">
+          {/* Quick Summary Strip */}
+          <div className="sum-strip">
+            <div><span>Total</span><b>{fmtINR(resolvedTotal)}</b></div>
+            <div><span>Qty</span><b>{fmt1(resolvedQty)} {unit}</b></div>
+            <div><span>Price</span><b>₹{fmt1(resolvedPrice)}</b></div>
+            <div><span>Odo</span><b>{odoNow > 0 ? `${odoNow} km` : 'Skipped'}</b></div>
+          </div>
+
+          {odoNow > 0 && (
+            <div className="seg" style={{ marginBottom: 12 }}>
+              <button type="button" className={fillType === 'full' ? 'on' : ''} onClick={() => setFillType('full')}>Full Tank</button>
+              <button type="button" className={fillType === 'partial' ? 'on' : ''} onClick={() => setFillType('partial')}>Partial Fill</button>
+            </div>
+          )}
+
+          {prevFull && preview != null && (
+            <p className="hint ok">✓ {fmt1(previewKm)} km since last full fill → {fmt1(preview)} {kmPerUnitLabel(fuel)}</p>
+          )}
+
+          {/* Additional Details Card */}
+          <div className="detail-card">
+            <h3>Additional Details</h3>
+            <div className="drow" onClick={() => setStationSheet(true)}>
+              <span>FUEL STATION</span>
+              <b className="link">{station || 'Add fuel station'} ›</b>
+            </div>
+            <div className="drow">
+              <span>DATE &amp; TIME</span>
+              <input
+                type="datetime-local"
+                className="dt-inline"
+                value={dateTime}
+                onChange={e => setDateTime(e.target.value)}
+              />
+            </div>
+            <div className="drow" onClick={() => setPaySheet(true)}>
+              <span>PAYMENT METHOD</span>
+              <b>{paymentMethod} ›</b>
+            </div>
+            <div className="drow">
+              <span><IconPin size={13} /> GPS LOCATION</span>
+              <span className="gps-inline">
+                {loc ? (
+                  <a className="tag ok" href={`https://maps.google.com/?q=${loc.lat},${loc.lng}`} target="_blank" rel="noreferrer">
+                    <IconCheck size={13} /> {loc.lat}, {loc.lng}
+                  </a>
+                ) : (
+                  <span className="tag">{locLoading ? 'Getting GPS…' : 'Unavailable'}</span>
+                )}
+                <button type="button" className="ghost-sm" onClick={grabGps} disabled={locLoading}>↻</button>
+              </span>
             </div>
           </div>
-        )}
-        <ScanStatus state={pumpScan} />
-      </div>
 
-      <div className="capbox">
-        <div className="cap-head">
-          <span>2. Odometer / auto meter</span>
-          <span className="cap-sub">Optional — auto-fills km</span>
-        </div>
+          {/* Advanced Options */}
+          <div className="detail-card">
+            <div className="adv-head">
+              <h3>Advanced Options</h3>
+              <button
+                type="button"
+                className={advancedOpen ? 'toggle on' : 'toggle'}
+                aria-pressed={advancedOpen}
+                onClick={() => setAdvancedOpen(!advancedOpen)}
+              >
+                <span />
+              </button>
+            </div>
 
-        <input ref={odoCamRef} type="file" accept="image/*" capture="environment" className="hidden-input"
-          onChange={e => void handleOdoFile(e.target.files?.[0] ?? null)} />
-        <input ref={odoFileRef} type="file" accept="image/*" className="hidden-input"
-          onChange={e => void handleOdoFile(e.target.files?.[0] ?? null)} />
+            {advancedOpen && (
+              <div className="adv-body">
+                <div className="adv-block">
+                  <span className="adv-lbl">Split travel distance</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={cityPct}
+                    onChange={e => setCityPct(Number(e.target.value))}
+                  />
+                  <div className="split-vals">
+                    <div><b>{cityPct}%</b><span>City</span></div>
+                    <div><b>{100 - cityPct}%</b><span>Highway</span></div>
+                  </div>
+                </div>
 
-        {!odoPhoto ? (
-          <div className="cap-actions">
-            <button type="button" className="cap-btn" onClick={() => odoCamRef.current?.click()}>
-              <IconCamera size={16} /> <span>Take photo</span>
-            </button>
-            <button type="button" className="cap-btn" onClick={() => odoFileRef.current?.click()}>
-              <IconUpload size={16} /> <span>Upload</span>
-            </button>
+                <div className="adv-block">
+                  <span className="adv-lbl">Number of people in the car: <b>{passengers}</b></span>
+                  <input
+                    type="range"
+                    min={1}
+                    max={5}
+                    step={1}
+                    value={passengers}
+                    onChange={e => setPassengers(Number(e.target.value))}
+                  />
+                </div>
+              </div>
+            )}
           </div>
-        ) : (
-          <div className="cap-preview">
-            <img src={odoPhoto} alt="Odometer" />
-            <div className="cap-toolbar">
-              <button type="button" className="ghost-sm" onClick={() => void rotateOdo()}><IconRotate size={14} /> Rotate</button>
-              <button type="button" className="ghost-sm" onClick={() => odoFileRef.current?.click()}><IconUpload size={14} /> Replace</button>
-              <button type="button" className="ghost-sm danger" onClick={removeOdo}><IconClose size={14} /> Remove</button>
+
+          {err && <p className="err">{err}</p>}
+          <button type="button" className="cta" onClick={() => void save()}>Save Fuel Log</button>
+        </div>
+      )}
+
+      {/* Hybrid Scan / Upload Sheet */}
+      {scanSheet && (
+        <div className="modal-bg" onClick={() => setScanSheet(null)}>
+          <div className="modal sheet" onClick={e => e.stopPropagation()}>
+            <div className="cap-head">
+              <b>{scanSheet === 'pump' ? 'Scan or upload receipt / meter' : 'Scan or upload odometer'}</b>
+              <button type="button" className="ghost-sm ico-btn" onClick={() => setScanSheet(null)}>
+                <IconClose size={16} />
+              </button>
+            </div>
+            <p className="hint">Runs offline on your device to auto-fill numbers.</p>
+            <div className="cap-actions">
+              <button
+                type="button"
+                className="cap-btn primary"
+                onClick={() => (scanSheet === 'pump' ? pumpCamRef : odoCamRef).current?.click()}
+              >
+                <IconCamera size={16} /> <span>Take Photo</span>
+              </button>
+              <button
+                type="button"
+                className="cap-btn"
+                onClick={() => (scanSheet === 'pump' ? pumpFileRef : odoFileRef).current?.click()}
+              >
+                <IconUpload size={16} /> <span>Upload / Gallery</span>
+              </button>
             </div>
           </div>
-        )}
-        <ScanStatus state={odoScan} />
-      </div>
-
-      {/* Review & Confirm Form */}
-      <label>
-        <span className="lbl-row">
-          <span>Quantity ({unit})</span>
-          {ocrFields.has('qty') && <span className="ocr-badge">OCR · verify</span>}
-        </span>
-        <input
-          className={ocrFields.has('qty') ? 'ocr-input' : ''}
-          inputMode="decimal"
-          value={qty}
-          onChange={e => { setQty(e.target.value); clearOcrField('qty'); }}
-          placeholder={fuel === 'cng' ? 'e.g. 7.68' : 'e.g. 38'}
-        />
-      </label>
-
-      <label>
-        <span className="lbl-row">
-          <span>Price (₹ / {unit})</span>
-          {ocrFields.has('price') && <span className="ocr-badge">OCR · verify</span>}
-        </span>
-        <input
-          className={ocrFields.has('price') ? 'ocr-input' : ''}
-          inputMode="decimal"
-          value={price}
-          onChange={e => { setPrice(e.target.value); clearOcrField('price'); }}
-          placeholder={fuel === 'cng' ? '99.5' : '112.2'}
-        />
-      </label>
-
-      <div className="row2">
-        <label>Fill type
-          <div className="seg">
-            <button type="button" className={fillType === 'full' ? 'on' : ''} onClick={() => setFillType('full')}>Full</button>
-            <button type="button" className={fillType === 'partial' ? 'on' : ''} onClick={() => setFillType('partial')}>Partial</button>
-          </div>
-        </label>
-        <label>Total
-          <input value={total ? fmtINR(total) : ''} readOnly disabled />
-        </label>
-      </div>
-      {totalMismatch && (
-        <p className="hint warn">Receipt total ({fmtINR(ocrTotal!)}) differs from qty × price — please verify.</p>
-      )}
-
-      <label>
-        <span className="lbl-row">
-          <span>Odometer (km)</span>
-          {ocrFields.has('odo') && <span className="ocr-badge">OCR · verify</span>}
-        </span>
-        <input
-          className={ocrFields.has('odo') ? 'ocr-input' : ''}
-          inputMode="numeric"
-          value={odo}
-          onChange={e => { setOdo(e.target.value); clearOcrField('odo'); }}
-          placeholder={lastOdoAny ? `Last: ${lastOdoAny}` : 'e.g. 128812'}
-        />
-      </label>
-      {odoTooLow && (
-        <p className="hint warn">Lower than your last reading ({lastOdoAny} km) — double-check before saving.</p>
-      )}
-
-      <label>
-        <span className="lbl-row">
-          <span>Station (optional)</span>
-          {ocrFields.has('station') && <span className="ocr-badge">OCR · verify</span>}
-        </span>
-        <input
-          className={ocrFields.has('station') ? 'ocr-input' : ''}
-          value={station}
-          onChange={e => { setStation(e.target.value); clearOcrField('station'); }}
-          placeholder="e.g. Petronet, Salem"
-        />
-      </label>
-      {recentStations.length > 0 && (
-        <div className="chips compact">
-          {recentStations.map(s => (
-            <button key={s} type="button" className={station === s ? 'chip on' : 'chip'}
-              onClick={() => { setStation(s); clearOcrField('station'); }}>
-              {s}
-            </button>
-          ))}
         </div>
       )}
 
-      <div className="locrow">
-        <span className="lbl"><IconPin size={15} /> Location</span>
-        {loc ? (
-          <a
-            className="tag ok inline-link"
-            href={`https://maps.google.com/?q=${loc.lat},${loc.lng}`}
-            target="_blank"
-            rel="noreferrer"
-          >
-            <IconCheck size={14} /> {loc.lat}, {loc.lng}
-          </a>
-        ) : (
-          <span className="tag">{locLoading ? 'Getting GPS…' : 'GPS unavailable'}</span>
-        )}
-        <button type="button" className="ghost-sm" onClick={grabGps} disabled={locLoading}>
-          <IconRotate size={13} /> Refresh
-        </button>
-      </div>
-
-      {prevFull && preview != null && (
-        <p className="hint ok">✓ {fmt1(previewKm)} km since your last full {fuel} fill → {fmt1(preview)} {kmPerUnitLabel(fuel)}</p>
+      {/* Payment Method Sheet */}
+      {paySheet && (
+        <div className="modal-bg" onClick={() => setPaySheet(false)}>
+          <div className="modal sheet" onClick={e => e.stopPropagation()}>
+            <div className="cap-head">
+              <b>Select Payment Method</b>
+              <button type="button" className="ghost-sm ico-btn" onClick={() => setPaySheet(false)}>
+                <IconClose size={16} />
+              </button>
+            </div>
+            <div className="pay-list">
+              {PAYMENTS.map(m => (
+                <button
+                  key={m}
+                  type="button"
+                  className={paymentMethod === m ? 'pay-opt on' : 'pay-opt'}
+                  onClick={() => { setPaymentMethod(m); setPaySheet(false); }}
+                >
+                  <span>{m}</span>
+                  {paymentMethod === m && <IconCheck size={16} />}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
       )}
-      {prevFull && preview == null && (
-        <p className="hint">Since last full fill: {fmt1(previewKm)} km — {fillType} fill is not counted for consumption.</p>
-      )}
 
-      {err && <p className="err">{err}</p>}
-      <button className="cta" onClick={() => void save()}>Save refuel</button>
+      {/* Station Picker Sheet */}
+      {stationSheet && (
+        <div className="modal-bg" onClick={() => setStationSheet(false)}>
+          <div className="modal sheet" onClick={e => e.stopPropagation()}>
+            <div className="cap-head">
+              <b>Fuel Station</b>
+              <button type="button" className="ghost-sm ico-btn" onClick={() => setStationSheet(false)}>
+                <IconClose size={16} />
+              </button>
+            </div>
+            <input
+              placeholder="e.g. Annai Petro Traders, IGL CNG"
+              value={station}
+              onChange={e => setStation(e.target.value)}
+              autoFocus
+            />
+            {recentStations.length > 0 && (
+              <div className="chips compact">
+                {recentStations.map(s => (
+                  <button
+                    key={s}
+                    type="button"
+                    className={station === s ? 'chip on' : 'chip'}
+                    onClick={() => { setStation(s); setStationSheet(false); }}
+                  >
+                    {s}
+                  </button>
+                ))}
+              </div>
+            )}
+            <button type="button" className="cta" onClick={() => setStationSheet(false)}>Done</button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
-function ScanStatus({ state }: { state: CaptureState }) {
+function ScanStatus({ state }: { state: ScanState }) {
   if (state.status === 'idle') return null;
   if (state.status === 'scanning') {
     return (
-      <div className="scan-status">
+      <div className="scan-status" style={{ width: '100%', maxWidth: 280 }}>
         <div className="scan-bar"><div className="scan-fill" style={{ width: `${state.pct}%` }} /></div>
         <span className="hint">{state.note}</span>
       </div>
@@ -451,4 +677,9 @@ function ScanStatus({ state }: { state: CaptureState }) {
       {state.note}
     </p>
   );
+}
+
+function toLocalInputValue(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
