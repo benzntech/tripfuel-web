@@ -199,6 +199,46 @@ export default function Home({
         </div>
       )}
 
+      {/* Dual Fuel Comparison (CNG vs Petrol) */}
+      {(cng || pet) && (
+        <div className="sec-block">
+          <div className="sec-head">
+            <h3>Fuel Ledgers</h3>
+            <span className="sec-meta">{vehicle.fuels.map(f => f.toUpperCase()).join(' vs ')}</span>
+          </div>
+          <div className="kpi-row">
+            {cng && (
+              <div className="kpi-card">
+                <span className="kpi-lbl">CNG</span>
+                <div className="kpi-val">{fmt1(cng.value)} <span className="kpi-unit">km/kg</span></div>
+                <span className="kpi-delta ok">
+                  {cng.costPerKm != null ? `${fmt1(cng.costPerKm)} ₹/km` : cng.kind}
+                </span>
+              </div>
+            )}
+            {pet && (
+              <div className="kpi-card">
+                <span className="kpi-lbl">Petrol</span>
+                <div className="kpi-val">{fmt1(pet.value)} <span className="kpi-unit">km/L</span></div>
+                <span className="kpi-delta">
+                  {pet.costPerKm != null ? `${fmt1(pet.costPerKm)} ₹/km` : pet.kind}
+                </span>
+              </div>
+            )}
+          </div>
+          {cng && pet && cng.lastUnitPrice != null && pet.lastUnitPrice != null && (
+            <div className="visited-card" style={{ marginTop: 8 }}>
+              <div className="visited-info">
+                <b>Same 100 km costs</b>
+                <span>
+                  CNG {fmtINR((100 * cng.lastUnitPrice) / cng.value)} vs Petrol {fmtINR((100 * pet.lastUnitPrice) / pet.value)}
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Recently Visited Station Quick-Add */}
       {recentStation?.station && (
         <div className="sec-block">

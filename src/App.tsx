@@ -4,13 +4,13 @@ import { db } from './db';
 import type { Vehicle } from './db';
 import Home from './views/Home';
 import LogRefuel from './views/LogRefuel';
-import Fuel from './views/Fuel';
 import Live from './views/Live';
+import Car from './views/Car';
 import Setup from './views/Setup';
 import { IconActivity, IconClose, IconFuel, IconGauge, IconHome } from './components/Icons';
 import { ObdProvider, useObd } from './obdContext';
 
-type Tab = 'home' | 'log' | 'fuel' | 'live';
+type Tab = 'home' | 'log' | 'obd' | 'car';
 
 export default function App() {
   return (
@@ -39,9 +39,9 @@ function Shell() {
 
   const nav: { key: Tab; label: string; icon: React.ReactNode }[] = [
     { key: 'home', label: 'Home', icon: <IconHome size={19} /> },
-    { key: 'log', label: 'Log refuel', icon: <IconFuel size={19} /> },
-    { key: 'fuel', label: 'Fuel', icon: <IconGauge size={19} /> },
-    { key: 'live', label: rec ? 'Live ●' : source ? 'Live ○' : 'Live', icon: <IconActivity size={19} /> },
+    { key: 'log', label: 'Log', icon: <IconFuel size={19} /> },
+    { key: 'obd', label: rec ? 'OBD ●' : source ? 'OBD ○' : 'OBD', icon: <IconActivity size={19} /> },
+    { key: 'car', label: 'Car', icon: <IconGauge size={19} /> },
   ];
 
   return (
@@ -54,7 +54,7 @@ function Shell() {
       <main>
         {visibleAlerts.length > 0 && (
           <div className={`alert-banner ${visibleAlerts[0].severity}`} role="alert">
-            <div className="ab-body" onClick={() => setTab('live')}>
+            <div className="ab-body" onClick={() => setTab('obd')}>
               <b>{visibleAlerts[0].title}</b>
               <span>{visibleAlerts[0].detail}</span>
             </div>
@@ -77,8 +77,8 @@ function Shell() {
             onSaved={() => { setPresetStation(''); setTab('home'); }}
           />
         )}
-        {tab === 'fuel' && <Fuel vehicleId={active} />}
-        {tab === 'live' && <Live vehicleId={active} />}
+        {tab === 'obd' && <Live vehicleId={active} />}
+        {tab === 'car' && <Car vehicleId={active} />}
       </main>
       <nav aria-label="Primary">
         {nav.map(t => (
