@@ -424,3 +424,80 @@ input.ocr-input { border-color: var(--warn); }
   border-radius: 10px; padding: 10px 14px; font-size: 14px; font-weight: 500; cursor: pointer;
 }
 .pay-opt.on { border-color: var(--acc); color: var(--acc); font-weight: 700; }
+
+/* ---- OBD + Kilometers + Vehicle Details Hub ---- */
+.obd-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; }
+.obd-top h2 { margin: 0; font-size: 19px; }
+.live-pill {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--sub);
+  margin-top: 2px;
+}
+.live-pill i { width: 7px; height: 7px; border-radius: 999px; background: var(--sub); display: inline-block; }
+.live-pill.on { color: var(--acc); }
+.live-pill.on i { background: var(--acc); box-shadow: 0 0 8px var(--acc); }
+.obd-top-acts { display: flex; gap: 6px; align-items: center; }
+.trip-btn {
+  min-height: 36px; padding: 6px 12px; border-radius: 999px; border: none;
+  background: var(--ink); color: var(--bg); font-size: 12px; font-weight: 700; cursor: pointer;
+}
+.trip-btn.rec { background: var(--danger); color: #fff; }
+
+.subtabs {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  padding: 4px; margin-bottom: 14px;
+}
+.stab {
+  min-height: 38px; background: none; border: none; color: var(--sub);
+  border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.stab.on { background: var(--panel2); color: var(--ink); }
+
+.dial-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+.dial-card {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+  padding: 10px; text-align: center;
+}
+.dial-svg { width: 100%; max-width: 132px; display: block; margin: 0 auto; }
+.dial-num { font-family: var(--font-mono); font-size: 20px; font-weight: 700; fill: var(--ink); }
+.dial-unit { font-size: 10px; fill: var(--sub); }
+.dial-lbl { display: block; font-size: 11px; color: var(--sub); font-weight: 600; margin-top: 2px; }
+
+.trip-chips { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 10px; }
+.tchip {
+  flex-shrink: 0; text-align: left; min-width: 135px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  padding: 9px 11px; color: var(--sub); cursor: pointer;
+}
+.tchip b { display: block; font-size: 12px; color: var(--ink); }
+.tchip span { display: block; font-size: 11px; margin-top: 2px; font-family: var(--font-mono); }
+.tchip.on { border-color: var(--acc2); background: var(--panel2); }
+
+.td-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+.spd-row { display: grid; grid-template-columns: 78px 1fr 48px; align-items: center; gap: 8px; margin: 8px 0; font-size: 12px; }
+.spd-lbl { color: var(--sub); }
+.spd-track { height: 7px; background: var(--panel2); border-radius: 999px; overflow: hidden; }
+.spd-fill { height: 100%; background: var(--acc2); border-radius: 999px; }
+.spd-val { text-align: right; font-family: var(--font-mono); color: var(--ink); }
+
+.health-banner {
+  display: flex; align-items: center; gap: 12px;
+  border-radius: 14px; padding: 13px; margin-bottom: 12px; border: 1px solid var(--line);
+}
+.health-banner.ok { background: var(--acc-glow); border-color: rgba(16, 185, 129, 0.35); }
+.health-banner.warn { background: rgba(245, 158, 11, 0.12); border-color: rgba(245, 158, 11, 0.35); }
+.hb-ico {
+  width: 34px; height: 34px; border-radius: 999px; background: var(--panel);
+  display: flex; align-items: center; justify-content: center; font-weight: 700; flex-shrink: 0;
+}
+.health-banner.ok .hb-ico { color: var(--acc); }
+.health-banner.warn .hb-ico { color: var(--warn); }
+.health-banner b { display: block; font-size: 15px; }
+.health-banner span { display: block; font-size: 12px; color: var(--sub); margin-top: 2px; }
+
+.vin-box {
+  margin-top: 12px; padding: 10px 12px; background: var(--panel2);
+  border-radius: 10px; border: 1px solid var(--line);
+}
+.vin-box span { display: block; font-size: 10px; letter-spacing: 0.06em; color: var(--sub); }
+.vin-box b { display: block; font-family: var(--font-mono); font-size: 14px; margin-top: 3px; letter-spacing: 0.04em; }

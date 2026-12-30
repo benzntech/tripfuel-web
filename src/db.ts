@@ -11,6 +11,11 @@ export interface Vehicle {
   fuels: Fuel[];
   cngTankKg?: number;
   petrolTankL?: number;
+  make?: string;
+  modelYear?: string;
+  engine?: string;
+  vin?: string;
+  emissions?: string;
   createdAt: string;
 }
 
@@ -49,6 +54,14 @@ export interface Trip {
   latEnd?: number;
   lngEnd?: number;
   gpsKm?: number;      // haversine distance from start to end GPS
+  distanceKm?: number; // integrated from OBD speed or odometer delta
+  fuelUnits?: number;  // L or kg estimated/burned
+  costInr?: number;
+  mileage?: number;    // km/L or km/kg
+  topSpeed?: number;
+  movingSec?: number;
+  stillSec?: number;
+  speedBuckets?: [number, number, number, number, number]; // stopped, 1-20, 20-40, 40-60, 60+
 }
 
 interface AppDB extends Dexie {

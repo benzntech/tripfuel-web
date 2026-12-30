@@ -23,6 +23,7 @@ export interface ObdSource {
   readAll(): Promise<Sample>;
   readFaults(): Promise<FaultSample[]>;
   clearFaults(): Promise<void>;
+  readVin?(): Promise<string | undefined>;
   close?(): void;
 }
 
@@ -300,6 +301,14 @@ export class GattObd implements ObdSource {
     await this.raw('04 01');
   }
 
+  async readVin(): Promise<string | undefined> {
+    const raw = await this.raw('09 02');
+    const bytes = parseResponse(raw, '49');
+    if (!bytes || bytes.length < 18) return undefined;
+    const chars = bytes.slice(1, 18).map(b => String.fromCharCode(parseInt(b, 16))).join('');
+    return /^[A-HJ-NPR-Z0-9]{17}$/.test(chars) ? chars : undefined;
+  }
+
   close(): void {
     try {
       this.notifyChar?.removeEventListener('characteristicvaluechanged', this.onNotify);
@@ -370,6 +379,8 @@ export class SimObd implements ObdSource {
     return out;
   }
   async clearFaults() { await this.send('04 01'); }
+  async readVin() { return 'MALC281CLFM012551'; }
+  setFaultDemo(on: boolean) { this.injectFault = on; }
 }
 
 export { PIDS_ALL };
