@@ -265,9 +265,19 @@ export default function Car({ vehicleId }: { vehicleId: number }) {
           <button type="button" className="cap-btn" onClick={() => void copyLogs()}>Copy JSON</button>
         </div>
         {logs.length > 0 && (
-          <button type="button" className="ghost-sm danger" style={{ marginTop: 8 }} onClick={() => { clearLogs(); setMsg('Logs cleared.'); }}>
-            Clear logs
-          </button>
+          <>
+            <div className="log-box">
+              {logs.slice(-12).reverse().map((l, i) => (
+                <div key={i} className={`log-line ${l.level}`}>
+                  <b>[{l.area}]</b> {l.msg}
+                  {l.detail && <span>{l.detail}</span>}
+                </div>
+              ))}
+            </div>
+            <button type="button" className="ghost-sm danger" style={{ marginTop: 8 }} onClick={() => { clearLogs(); setMsg('Logs cleared.'); }}>
+              Clear logs
+            </button>
+          </>
         )}
       </div>
 

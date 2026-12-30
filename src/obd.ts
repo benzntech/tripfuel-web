@@ -1,6 +1,7 @@
 // OBD-II layer for TripFuel PWA (ELM327 over Web Bluetooth BLE GATT).
 
 import type { Fuel } from './db';
+import { logEvent } from './logger';
 
 export interface Sample {
   t: number;
@@ -214,6 +215,7 @@ export class GattObd implements ObdSource {
   private notifyChar: any;
   private buf = '';
   private pending: { timer: ReturnType<typeof setTimeout>; resolve: (s: string) => void } | null = null;
+  private pollCount = 0;
   private enc = new TextEncoder();
   private onNotify = (e: Event) => {
     const dv = new DataView((e as any).target.value);
@@ -261,11 +263,12 @@ export class GattObd implements ObdSource {
   async start(): Promise<void> {
     await this.notifyChar.startNotifications();
     this.notifyChar.addEventListener('characteristicvaluechanged', this.onNotify);
-    await this.raw('AT Z', 1200);
-    await this.raw('AT E0', 500);
-    await this.raw('AT L0', 500);
-    await this.raw('AT SP 0', 500);
-    await this.raw('01 00', 1200); // wake & lock protocol
+    const z = await this.raw('AT Z', 1200);
+    const e0 = await this.raw('AT E0', 500);
+    const l0 = await this.raw('AT L0', 500);
+    const sp0 = await this.raw('AT SP 0', 500);
+    const p00 = await this.raw('01 00', 1200); // wake & lock protocol
+    logEvent('info', 'obd-init', `ATZ=${z.trim()} | 0100=${p00.trim()}`, `E0=${e0.trim()} L0=${l0.trim()} SP0=${sp0.trim()}`);
   }
 
   async readAll(): Promise<Sample> {
@@ -304,6 +307,18 @@ export class GattObd implements ObdSource {
 
     const p51 = fuelB && fuelB.length >= 1 ? decodePid51(fuelB[0]) : null;
     const activeFuel: Fuel = p51?.active ?? 'petrol';
+
+    // Log raw OBD replies on first poll and every 10th poll for diagnostics
+    if (this.pollCount % 10 === 0) {
+      const c = (s: string) => s.replace(/[\r\n>]/g, ' ').replace(/\s+/g, ' ').trim() || 'empty';
+      logEvent(
+        'info',
+        'obd-data',
+        `rpm=${rpm} spd=${speed} cool=${coolant} V=${voltage} fuel=${activeFuel}`,
+        `0C:[${c(rRpm)}] 0D:[${c(rSpd)}] 05:[${c(rCool)}] 51:[${c(rFuel)}] RV:[${c(rVolt)}] A6:[${c(rOdo)}]`,
+      );
+    }
+    this.pollCount++;
 
     return {
       t: Date.now(),
@@ -380,6 +395,8 @@ export class GattObd implements ObdSource {
       : !ecuResponding
         ? 'Adapter OK, but car ECU did not reply to 01 00 — turn ignition ON.'
         : `Adapter & ECU verified (${supportedPids.length || 'standard'} PIDs active).`;
+
+    logEvent('info', 'obd-validate', message, `ATI=${idRaw} RV=${rvRaw} DPN=${dpnRaw} 0100=${pidRaw}`);
 
     return {
       adapterOk,
