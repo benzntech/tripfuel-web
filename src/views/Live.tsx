@@ -20,8 +20,8 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
   const reminders = useLiveQuery(() => db.reminders.where('vehicleId').equals(vehicleId).toArray(), [vehicleId]) ?? [];
 
   const {
-    source, cur, hist, faults, alerts, vin, err, busy, rec, switches, canBle,
-    startBle, startSim, disconnect, toggleRecord, refreshFaults, clearFaults,
+    source, cur, hist, faults, validation, alerts, vin, err, busy, rec, switches, canBle,
+    startBle, startSim, disconnect, toggleRecord, refreshFaults, clearFaults, revalidate,
     setSimFuel, setSimFault, setSimAbnormality, setVin,
   } = useObd();
 
@@ -564,8 +564,33 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
           )}
 
           <div className="detail-card">
-            <h3>Engine computer &amp; modules</h3>
+            <div className="cap-head">
+              <h3>Engine computer &amp; modules</h3>
+              {source && (
+                <button type="button" className="ghost-sm" onClick={() => void revalidate()}>
+                  <IconRotate size={13} /> Validate OBD
+                </button>
+              )}
+            </div>
             <div className="drow"><span>Connected through</span><b>{source ? source.label : 'Not connected'}</b></div>
+            {validation && (
+              <>
+                <div className="drow"><span>Adapter firmware</span><b>{validation.adapterId}</b></div>
+                {validation.pinVoltage && <div className="drow"><span>OBD pin voltage</span><b>{validation.pinVoltage}</b></div>}
+                {validation.protocol && <div className="drow"><span>Protocol</span><b>{validation.protocol}</b></div>}
+                <div className="drow">
+                  <span>ECU link (01 00)</span>
+                  <b className={validation.ecuResponding ? 'tag ok' : 'tag warn'}>
+                    {validation.ecuResponding ? 'Verified' : 'No response (Ignition ON?)'}
+                  </b>
+                </div>
+                {validation.supportedPids.length > 0 && (
+                  <p className="hint ok" style={{ marginTop: 6 }}>
+                    Supported PIDs: {validation.supportedPids.join(' · ')}
+                  </p>
+                )}
+              </>
+            )}
             <div className="drow"><span>Engine (ECM)</span><b className="tag ok">{source ? 'Responding' : 'Standby'}</b></div>
             <div className="drow"><span>Fuel / CNG ECU</span><b className="tag ok">{source ? 'Responding' : 'Standby'}</b></div>
             <div className="drow"><span>Instrument cluster</span><b>{latestOdo ? `${Math.round(latestOdo)} km` : 'Standby'}</b></div>

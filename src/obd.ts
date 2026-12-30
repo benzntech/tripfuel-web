@@ -21,12 +21,23 @@ export interface Sample {
 
 export interface FaultSample { code: string; text: string }
 
+export interface ObdValidation {
+  adapterOk: boolean;
+  adapterId: string;
+  pinVoltage?: string;
+  protocol?: string;
+  ecuResponding: boolean;
+  supportedPids: string[];
+  message: string;
+}
+
 export interface ObdSource {
   readonly label: string;
   readAll(): Promise<Sample>;
   readFaults(): Promise<FaultSample[]>;
   clearFaults(): Promise<void>;
   readVin?(): Promise<string | undefined>;
+  validate?(): Promise<ObdValidation>;
   close?(): void;
 }
 
@@ -332,6 +343,47 @@ export class GattObd implements ObdSource {
     return /^[A-HJ-NPR-Z0-9]{17}$/.test(chars) ? chars : undefined;
   }
 
+  async validate(): Promise<ObdValidation> {
+    const clean = (s: string) => s.replace(/[\r\n>]/g, ' ').replace(/\s+/g, ' ').trim();
+    const idRaw = clean(await this.raw('AT I'));
+    const rvRaw = clean(await this.raw('AT RV'));
+    const dpnRaw = clean(await this.raw('AT DPN'));
+    const pidRaw = clean(await this.raw('01 00'));
+
+    const adapterOk = /elm|stn|obd|vgate|vlink|konnwei/i.test(idRaw) || idRaw.length >= 3;
+    const vMatch = rvRaw.match(/(\d{1,2}\.\d)\s*V?/i);
+    const pinVoltage = vMatch ? `${vMatch[1]} V` : undefined;
+    const protocol = dpnRaw && !/error|\?/i.test(dpnRaw) ? dpnRaw.replace(/^A/, '') : 'Auto';
+
+    const p00 = parseResponse(pidRaw, '41');
+    const ecuResponding = Boolean(p00 && p00.length >= 5 && !/no data|unable|error/i.test(pidRaw));
+    const supportedPids: string[] = [];
+    if (p00 && p00.length >= 5) {
+      const mask = u32(p00.slice(1, 5));
+      const names: [number, string][] = [
+        [0x80000000, '01 MIL'], [0x08000000, '05 Coolant'], [0x00100000, '0C RPM'],
+        [0x00080000, '0D Speed'], [0x00010000, '10 MAF'], [0x00008000, '11 Throttle'],
+      ];
+      for (const [bit, name] of names) if (mask & bit) supportedPids.push(name);
+    }
+
+    const message = !adapterOk
+      ? 'Device did not reply to AT I — verify this is an ELM327 BLE adapter.'
+      : !ecuResponding
+        ? 'Adapter OK, but car ECU did not reply to 01 00 — turn ignition ON.'
+        : `Adapter & ECU verified (${supportedPids.length || 'standard'} PIDs active).`;
+
+    return {
+      adapterOk,
+      adapterId: idRaw || this.label,
+      pinVoltage,
+      protocol,
+      ecuResponding,
+      supportedPids,
+      message,
+    };
+  }
+
   close(): void {
     try {
       this.notifyChar?.removeEventListener('characteristicvaluechanged', this.onNotify);
@@ -425,6 +477,17 @@ export class SimObd implements ObdSource {
   }
   async clearFaults() { await this.send('04 01'); }
   async readVin() { return 'MALC281CLFM012551'; }
+  async validate(): Promise<ObdValidation> {
+    return {
+      adapterOk: true,
+      adapterId: 'ELM327 v1.5 (Simulated)',
+      pinVoltage: '14.0 V',
+      protocol: 'ISO 15765-4 CAN (11/500)',
+      ecuResponding: true,
+      supportedPids: ['01 MIL', '05 Coolant', '0C RPM', '0D Speed', '11 Throttle', '51 Fuel Type'],
+      message: 'Simulated adapter & ECU verified.',
+    };
+  }
   setFaultDemo(on: boolean) { this.injectFault = on; }
   setFuelDemo(f: Fuel | null) { this.manualFuel = f; }
   setAbnormalityDemo(mode: 'normal' | 'overheat' | 'lowvolt') { this.abnormality = mode; }

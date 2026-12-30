@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { db } from './db';
 import type { Fuel, FuelSwitchEvent } from './db';
-import { GattObd, SimObd, type FaultSample, type ObdSource, type Sample } from './obd';
+import { GattObd, SimObd, type FaultSample, type ObdSource, type ObdValidation, type Sample } from './obd';
 import { logEvent } from './logger';
 
 type Hist = {
@@ -48,6 +48,7 @@ interface ObdCtxValue {
   cur: Sample | null;
   hist: Hist;
   faults: FaultSample[];
+  validation: ObdValidation | null;
   alerts: ObdAlert[];
   dismissedIds: string[];
   vin: string;
@@ -62,6 +63,7 @@ interface ObdCtxValue {
   toggleRecord: (vehicleId: number) => Promise<number | null>;
   refreshFaults: () => Promise<void>;
   clearFaults: () => Promise<void>;
+  revalidate: () => Promise<void>;
   dismissAlert: (id: string) => void;
   setSimFuel: (f: Fuel | null) => void;
   setSimFault: (on: boolean) => void;
@@ -76,6 +78,7 @@ export function ObdProvider({ children }: { children: ReactNode }) {
   const [cur, setCur] = useState<Sample | null>(null);
   const [hist, setHist] = useState<Hist>(emptyHist);
   const [faults, setFaults] = useState<FaultSample[]>([]);
+  const [validation, setValidation] = useState<ObdValidation | null>(null);
   const [vin, setVin] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
@@ -227,6 +230,7 @@ export function ObdProvider({ children }: { children: ReactNode }) {
       setSwitches([]);
       setSource(g);
       setFaults(await g.readFaults());
+      setValidation(await g.validate());
       const v = await g.readVin?.();
       if (v) setVin(v);
     } catch (e: any) {
@@ -246,6 +250,7 @@ export function ObdProvider({ children }: { children: ReactNode }) {
     setSwitches([]);
     setSource(sim);
     setFaults(await sim.readFaults());
+    setValidation(await sim.validate());
     const v = await sim.readVin();
     if (v && !vin) setVin(v);
   };
@@ -257,6 +262,7 @@ export function ObdProvider({ children }: { children: ReactNode }) {
     setCur(null);
     setHist(emptyHist());
     setRec(null);
+    setValidation(null);
     prevFuelRef.current = null;
   };
 
@@ -330,6 +336,12 @@ export function ObdProvider({ children }: { children: ReactNode }) {
     if (source) {
       await source.clearFaults();
       setFaults([]);
+    }
+  };
+
+  const revalidate = async () => {
+    if (source?.validate) {
+      setValidation(await source.validate());
     }
   };
 
@@ -410,8 +422,8 @@ export function ObdProvider({ children }: { children: ReactNode }) {
 
   return (
     <ObdCtx.Provider value={{
-      source, cur, hist, faults, alerts, dismissedIds, vin, err, busy, rec, switches, canBle,
-      startBle, startSim, disconnect, toggleRecord, refreshFaults, clearFaults,
+      source, cur, hist, faults, validation, alerts, dismissedIds, vin, err, busy, rec, switches, canBle,
+      startBle, startSim, disconnect, toggleRecord, refreshFaults, clearFaults, revalidate,
       dismissAlert, setSimFuel, setSimFault, setSimAbnormality, setVin,
     }}>
       {children}
