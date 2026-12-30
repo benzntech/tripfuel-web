@@ -27,10 +27,8 @@ function timeoutSig(ms: number): AbortSignal {
 
 async function queryOverpass(endpoint: string, query: string): Promise<any[] | null> {
   try {
-    const r = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: 'data=' + encodeURIComponent(query),
+    const r = await fetch(`${endpoint}?data=${encodeURIComponent(query)}`, {
+      headers: { Accept: 'application/json' },
       signal: timeoutSig(7000),
     });
     if (!r.ok) return null;
@@ -41,9 +39,44 @@ async function queryOverpass(endpoint: string, query: string): Promise<any[] | n
   }
 }
 
+async function queryPhoton(lat: number, lng: number, q: string): Promise<NearbyPump[]> {
+  try {
+    const r = await fetch(
+      `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=${lat}&lon=${lng}&limit=8`,
+      { headers: { Accept: 'application/json' }, signal: timeoutSig(6000) },
+    );
+    if (!r.ok) return [];
+    const json = await r.json();
+    const feats: any[] = json?.features ?? [];
+    const out: NearbyPump[] = [];
+    for (const f of feats) {
+      const coords = f.geometry?.coordinates;
+      const p = f.properties ?? {};
+      if (!Array.isArray(coords) || coords.length < 2) continue;
+      const pLng = Number(coords[0]), pLat = Number(coords[1]);
+      const dist = haversineMeters(lat, lng, pLat, pLng);
+      if (dist > 8000) continue; // keep within 8 km
+      const isFuel = p.osm_value === 'fuel' || /petrol|cng|fuel|indianoil|hpcl|bpcl|shell|nayara|jio/i.test(p.name || '');
+      if (!isFuel) continue;
+      const addrParts = [p.street, p.district, p.city].filter(Boolean);
+      out.push({
+        name: p.name || 'Fuel Station',
+        address: addrParts.length ? addrParts.slice(0, 2).join(', ') : undefined,
+        fuels: /cng/i.test(p.name || '') ? ['CNG'] : [],
+        distanceM: dist,
+        lat: pLat,
+        lng: pLng,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 /**
- * Free, zero-API-key lookup of nearby petrol/CNG pumps within 2 km via OpenStreetMap Overpass,
- * plus Nominatim reverse-geocoding for road/locality context.
+ * Free, zero-API-key lookup of nearby petrol/CNG pumps via OpenStreetMap Overpass
+ * + Komoot Photon fallback, plus Nominatim reverse-geocoding for road/locality context.
  */
 export async function fetchNearbyPumps(lat: number, lng: number): Promise<{
   pumps: NearbyPump[];
@@ -54,40 +87,52 @@ export async function fetchNearbyPumps(lat: number, lng: number): Promise<{
   let area: string | undefined;
   let status: 'ok' | 'empty' | 'error' = 'error';
 
-  const overPassQuery = `[out:json][timeout:6];(nwr["amenity"="fuel"](around:2000,${lat},${lng}););out center tags;`;
+  const overPassQuery = `[out:json][timeout:6];(nwr["amenity"="fuel"](around:3000,${lat},${lng}););out center tags;`;
 
-  const overPassTask = (async () => {
+  const pumpTask = (async () => {
     let els = await queryOverpass('https://overpass-api.de/api/interpreter', overPassQuery);
     if (els == null) {
       els = await queryOverpass('https://overpass.kumi.systems/api/interpreter', overPassQuery);
     }
-    if (els == null) {
-      status = 'error';
-      return;
+    if (els != null) {
+      for (const el of els) {
+        const pLat = el.lat ?? el.center?.lat;
+        const pLng = el.lon ?? el.center?.lon;
+        if (pLat == null || pLng == null) continue;
+        const tags = el.tags ?? {};
+        const name = tags.name || tags.brand || tags.operator || 'Fuel Station';
+        const fuels: string[] = [];
+        if (tags['fuel:cng'] === 'yes') fuels.push('CNG');
+        if (tags['fuel:octane_91'] === 'yes' || tags['fuel:petrol'] === 'yes') fuels.push('Petrol');
+        if (tags['fuel:diesel'] === 'yes') fuels.push('Diesel');
+        const addrParts = [tags['addr:street'], tags['addr:suburb'], tags['addr:city']].filter(Boolean);
+        pumps.push({
+          name,
+          brand: tags.brand,
+          address: addrParts.length ? addrParts.join(', ') : undefined,
+          fuels,
+          distanceM: haversineMeters(lat, lng, pLat, pLng),
+          lat: pLat,
+          lng: pLng,
+        });
+      }
     }
-    for (const el of els) {
-      const pLat = el.lat ?? el.center?.lat;
-      const pLng = el.lon ?? el.center?.lon;
-      if (pLat == null || pLng == null) continue;
-      const tags = el.tags ?? {};
-      const name = tags.name || tags.brand || tags.operator || 'Fuel Station';
-      const fuels: string[] = [];
-      if (tags['fuel:cng'] === 'yes') fuels.push('CNG');
-      if (tags['fuel:octane_91'] === 'yes' || tags['fuel:petrol'] === 'yes') fuels.push('Petrol');
-      if (tags['fuel:diesel'] === 'yes') fuels.push('Diesel');
-      const addrParts = [tags['addr:street'], tags['addr:suburb'], tags['addr:city']].filter(Boolean);
-      pumps.push({
-        name,
-        brand: tags.brand,
-        address: addrParts.length ? addrParts.join(', ') : undefined,
-        fuels,
-        distanceM: haversineMeters(lat, lng, pLat, pLng),
-        lat: pLat,
-        lng: pLng,
-      });
+
+    // Fallback to Photon (OSM search) if Overpass failed or returned 0
+    if (pumps.length === 0) {
+      const [petrolHits, cngHits] = await Promise.all([
+        queryPhoton(lat, lng, 'petrol pump'),
+        queryPhoton(lat, lng, 'cng station'),
+      ]);
+      const seen = new Set<string>();
+      for (const p of [...petrolHits, ...cngHits]) {
+        const k = `${p.name}:${Math.round(p.lat * 1000)}:${Math.round(p.lng * 1000)}`;
+        if (!seen.has(k)) { seen.add(k); pumps.push(p); }
+      }
     }
+
     pumps.sort((a, b) => a.distanceM - b.distanceM);
-    status = pumps.length > 0 ? 'ok' : 'empty';
+    status = pumps.length > 0 ? 'ok' : els == null ? 'error' : 'empty';
   })();
 
   const nomTask = fetch(
@@ -104,6 +149,6 @@ export async function fetchNearbyPumps(lat: number, lng: number): Promise<{
     })
     .catch(() => { /* offline */ });
 
-  await Promise.all([overPassTask, nomTask]);
-  return { pumps: pumps.slice(0, 10), area, status };
+  await Promise.all([pumpTask, nomTask]);
+  return { pumps: pumps.slice(0, 12), area, status };
 }
