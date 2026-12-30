@@ -72,6 +72,7 @@ export default function LogRefuel({
   const [nearbyPumps, setNearbyPumps] = useState<NearbyPump[]>([]);
   const [gpsArea, setGpsArea] = useState<string>('');
   const [pumpLookupBusy, setPumpLookupBusy] = useState(false);
+  const [pumpLookupStatus, setPumpLookupStatus] = useState<'idle' | 'ok' | 'empty' | 'error'>('idle');
   const [exifNote, setExifNote] = useState<string>('');
 
   // Photos & OCR
@@ -117,12 +118,16 @@ export default function LogRefuel({
 
     let active = true;
     setPumpLookupBusy(true);
-    void fetchNearbyPumps(loc.lat, loc.lng).then(({ pumps, area }) => {
+    void fetchNearbyPumps(loc.lat, loc.lng).then(({ pumps, area, status }) => {
       if (!active) return;
       setPumpLookupBusy(false);
+      setPumpLookupStatus(status);
       setNearbyPumps(pumps);
       if (area) setGpsArea(area);
-      if (!station && !match?.station && pumps[0]) {
+      if (status === 'error') {
+        logEvent('warn', 'geo', 'Overpass pump lookup failed/timed out', `${loc.lat},${loc.lng}`);
+      }
+      if (!station && !match?.station && pumps[0] && pumps[0].distanceM <= 300) {
         const label = pumps[0].address ? `${pumps[0].name} · ${pumps[0].address}` : pumps[0].name;
         setStation(label);
       }
@@ -364,9 +369,28 @@ export default function LogRefuel({
                 : (locLoading || pumpLookupBusy)
                   ? 'Finding nearby pump…'
                   : gpsArea
-                    ? `+ ${gpsArea}`
+                    ? `+ ${gpsArea} (pick pump)`
                     : '+ Add fuel station'}
             </button>
+
+            {nearbyPumps.length > 0 && (
+              <select
+                className="pump-select"
+                aria-label="Select nearby petrol pump"
+                value={station}
+                onChange={e => setStation(e.target.value)}
+              >
+                <option value="">Select nearby pump ({nearbyPumps.length} within 2 km)…</option>
+                {nearbyPumps.map((p, idx) => {
+                  const val = p.address ? `${p.name} · ${p.address}` : p.name;
+                  return (
+                    <option key={idx} value={val}>
+                      {p.name} ({p.distanceM}m{p.fuels.length ? ` · ${p.fuels.join('/')}` : ''})
+                    </option>
+                  );
+                })}
+              </select>
+            )}
 
             <div className="big-input-wrap">
               <span className="big-prefix">₹</span>
@@ -796,11 +820,38 @@ export default function LogRefuel({
               onChange={e => setStation(e.target.value)}
               autoFocus
             />
-            {pumpLookupBusy && <p className="hint">Searching nearby pumps via OpenStreetMap…</p>}
+            {pumpLookupBusy && <p className="hint">Searching nearby pumps within 2 km via OpenStreetMap…</p>}
+            {!pumpLookupBusy && pumpLookupStatus === 'empty' && (
+              <p className="hint warn">No petrol/CNG pump mapped within 2 km on OpenStreetMap{gpsArea ? ` near ${gpsArea}` : ''}. Enter it once below and TripFuel will remember it by GPS.</p>
+            )}
+            {!pumpLookupBusy && pumpLookupStatus === 'error' && (
+              <p className="hint warn">OpenStreetMap pump lookup unavailable/offline — type station name or pick from recent.</p>
+            )}
             {nearbyPumps.length > 0 && (
               <div style={{ marginTop: 10 }}>
-                <span className="top-lbl">NEARBY PUMPS (FREE OSM)</span>
-                <div className="pay-list" style={{ marginTop: 6 }}>
+                <span className="top-lbl">NEARBY PUMPS (FREE OSM · 2 KM)</span>
+                <select
+                  className="pump-select"
+                  style={{ marginTop: 6 }}
+                  value={station}
+                  onChange={e => {
+                    if (e.target.value) {
+                      setStation(e.target.value);
+                      setStationSheet(false);
+                    }
+                  }}
+                >
+                  <option value="">Choose from {nearbyPumps.length} nearby pumps…</option>
+                  {nearbyPumps.map((p, idx) => {
+                    const val = p.address ? `${p.name} · ${p.address}` : p.name;
+                    return (
+                      <option key={idx} value={val}>
+                        {p.name} ({p.distanceM}m{p.fuels.length ? ` · ${p.fuels.join('/')}` : ''})
+                      </option>
+                    );
+                  })}
+                </select>
+                <div className="pay-list" style={{ marginTop: 8 }}>
                   {nearbyPumps.map((p, idx) => (
                     <button
                       key={idx}
