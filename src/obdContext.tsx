@@ -204,15 +204,26 @@ export function ObdProvider({ children }: { children: ReactNode }) {
     setBusy(true);
     try {
       const nav: any = navigator;
-      const dev = await nav.bluetooth.requestDevice({
-        acceptAllDevices: true,
-        optionalServices: [
-          '0000ffe0-0000-1000-8000-00805f9b34fb',
-          '0000fff0-0000-1000-8000-00805f9b34fb',
-          'e7810a71-73ae-499d-8c15-faa9aef0c3f2',
-          '6e400001-b5a3-f393-e0a9-e50e24dcca9e',
-        ],
-      });
+      const optServices = [
+        '0000ffe0-0000-1000-8000-00805f9b34fb',
+        '0000fff0-0000-1000-8000-00805f9b34fb',
+        '000018f0-0000-1000-8000-00805f9b34fb',
+        'e7810a71-73ae-499d-8c15-faa9aef0c3f2',
+        '6e400001-b5a3-f393-e0a9-e50e24dcca9e',
+      ];
+      let dev: any;
+      try {
+        dev = await nav.bluetooth.requestDevice({
+          acceptAllDevices: true,
+          optionalServices: optServices,
+        });
+      } catch (firstErr: any) {
+        // Bluefy on iOS can reject optionalServices or throw code 2; retry bare acceptAllDevices
+        if (firstErr?.name === 'NotFoundError' || firstErr === 2 || firstErr?.code === 2) {
+          throw firstErr;
+        }
+        dev = await nav.bluetooth.requestDevice({ acceptAllDevices: true });
+      }
       const server = await dev.gatt.connect();
       const svcs = await server.getPrimaryServices();
       let writeChar: any = null, notifyChar: any = null;
@@ -234,8 +245,14 @@ export function ObdProvider({ children }: { children: ReactNode }) {
       const v = await g.readVin?.();
       if (v) setVin(v);
     } catch (e: any) {
-      const msg = e?.message || 'Bluetooth connection cancelled.';
-      logEvent('error', 'obd', msg, e);
+      const detail = typeof e === 'object' && e !== null
+        ? `${e.name ?? ''} ${e.code ?? ''} ${e.message ?? ''}`.trim()
+        : String(e);
+      const isCancel = e === 2 || e?.code === 2 || e?.name === 'NotFoundError';
+      const msg = isCancel
+        ? 'No BLE OBD adapter selected (or cancelled). On iPhone/Bluefy: 1) Allow Bluetooth in iPhone Settings → Bluefy, 2) Turn car ignition ON, 3) Only BLE 4.0+ adapters appear on iPhone (Classic BT 2.1 dongles are not supported by iOS).'
+        : (e?.message || `Bluetooth error (${detail})`);
+      logEvent('error', 'obd', msg, detail);
       setErr(msg);
     } finally {
       setBusy(false);
