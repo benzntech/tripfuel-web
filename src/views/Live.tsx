@@ -250,14 +250,14 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
                 disabled={busy}
                 onClick={() => {
                   if (canBle) void startBle();
-                  else setBleHint('iPhone Safari blocks Web Bluetooth. Open this site in the free "Bluefy" or "ezble" app (App Store), or use Chrome on Android.');
+                  else setBleHint('Web Bluetooth is blocked in this browser (all iPhone browsers like Safari/Brave/Chrome use Apple WebKit without Bluetooth, and Desktop/Android Brave disables it by default). On iPhone, open this site in "Bluefy" or "ezble" (App Store). On Android/Desktop, use Chrome or Edge.');
                 }}
               >
                 {busy ? 'Scanning…' : 'Connect ELM327 Bluetooth (BLE)'}
               </button>
               {!canBle && (
                 <p className="hint warn">
-                  {bleHint || 'iPhone Safari does not support Web Bluetooth. Open this link in Bluefy or ezble on iPhone, or Chrome on Android, to pair your ELM327 BLE scanner.'}
+                  {bleHint || 'Web Bluetooth is disabled in this browser (iPhone Safari/Brave/Chrome, or Brave privacy defaults). Use Bluefy/ezble on iPhone, or Chrome/Edge on Android & Desktop.'}
                 </p>
               )}
               <button className="cta ghost" onClick={() => void startSim()}>
