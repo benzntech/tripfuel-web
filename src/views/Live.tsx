@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db';
 import type { Trip } from '../db';
-import { SimObd } from '../obd';
 import { useObd } from '../obdContext';
 import { fmt1, fmtINR, kmPerUnitLabel } from '../fuel';
 import { IconCheck, IconRotate } from '../components/Icons';
@@ -21,8 +20,8 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
 
   const {
     source, cur, hist, faults, validation, alerts, vin, err, busy, rec, switches, canBle,
-    startBle, startSim, disconnect, toggleRecord, refreshFaults, clearFaults, revalidate,
-    setSimFuel, setSimFault, setSimAbnormality, setVin,
+    startBle, disconnect, toggleRecord, refreshFaults, clearFaults, revalidate,
+    setVin,
   } = useObd();
 
   const [subTab, setSubTab] = useState<SubTab>('live');
@@ -217,13 +216,9 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
           </span>
         </div>
         <div className="obd-top-acts">
-          {source ? (
+          {source && (
             <button type="button" className={rec ? 'trip-btn rec' : 'trip-btn'} onClick={() => void handleRecord()}>
               {rec ? `Stop (${fmtDur(Math.round((Date.now() - rec.t0) / 1000))})` : 'Start trip'}
-            </button>
-          ) : (
-            <button type="button" className="trip-btn" onClick={() => void startSim()}>
-              Demo car
             </button>
           )}
           <button type="button" className="ghost-sm" onClick={() => void exportTrips()}>Export</button>
@@ -274,9 +269,6 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
                   {bleHint || 'Web Bluetooth is disabled in this browser (iPhone Safari/Brave/Chrome, or Brave privacy defaults). Use Bluefy/ezble on iPhone, or Chrome/Edge on Android & Desktop.'}
                 </p>
               )}
-              <button className="cta ghost" onClick={() => void startSim()}>
-                Test with simulated car
-              </button>
               {err && <p className="err">{err}</p>}
             </div>
           ) : (
@@ -340,14 +332,6 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
                 />
               </div>
 
-              {source instanceof SimObd && (
-                <div className="chips compact">
-                  <button type="button" className="chip" onClick={() => setSimFuel('petrol')}>Sim: Petrol</button>
-                  <button type="button" className="chip" onClick={() => setSimFuel('cng')}>Sim: CNG</button>
-                  <button type="button" className="chip" onClick={() => setSimFuel(null)}>Sim: Auto warm-up</button>
-                </div>
-              )}
-
               <div className="miles">
                 <span className="tag">Odometer: <b>{latestOdo ? `${Math.round(latestOdo)} km` : '—'}</b></span>
                 <button type="button" className="ghost-sm" onClick={disconnect}>Disconnect</button>
@@ -362,7 +346,7 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
         <div className="trips-tab">
           {trips.length === 0 ? (
             <div className="empty-card">
-              <p className="sub">No OBD trips recorded yet. Connect (or tap <b>Demo car</b>) and press <b>Start trip</b>.</p>
+              <p className="sub">No OBD trips recorded yet. Connect your OBD-II adapter and press <b>Start trip</b>.</p>
             </div>
           ) : (
             <>
@@ -491,14 +475,6 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
                   <div className="ftext">{f.text}</div>
                 </div>
               ))
-            )}
-            {source instanceof SimObd && (
-              <div className="chips compact" style={{ marginTop: 10 }}>
-                <button type="button" className="chip" onClick={() => setSimFault(true)}>Sim fault (P0420)</button>
-                <button type="button" className="chip" onClick={() => setSimAbnormality('overheat')}>Sim overheat (112°C)</button>
-                <button type="button" className="chip" onClick={() => setSimAbnormality('lowvolt')}>Sim low 11.6V</button>
-                <button type="button" className="chip" onClick={() => { setSimFault(false); setSimAbnormality('normal'); }}>Reset normal</button>
-              </div>
             )}
           </div>
 

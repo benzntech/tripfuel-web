@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { db } from './db';
 import type { Fuel, FuelSwitchEvent } from './db';
-import { GattObd, SimObd, type FaultSample, type ObdSource, type ObdValidation, type Sample } from './obd';
+import { GattObd, type FaultSample, type ObdSource, type ObdValidation, type Sample } from './obd';
 import { logEvent } from './logger';
 
 type Hist = {
@@ -58,16 +58,12 @@ interface ObdCtxValue {
   switches: FuelSwitchEvent[];
   canBle: boolean;
   startBle: () => Promise<void>;
-  startSim: () => Promise<void>;
   disconnect: () => void;
   toggleRecord: (vehicleId: number) => Promise<number | null>;
   refreshFaults: () => Promise<void>;
   clearFaults: () => Promise<void>;
   revalidate: () => Promise<void>;
   dismissAlert: (id: string) => void;
-  setSimFuel: (f: Fuel | null) => void;
-  setSimFault: (on: boolean) => void;
-  setSimAbnormality: (mode: 'normal' | 'overheat' | 'lowvolt') => void;
   setVin: (v: string) => void;
 }
 
@@ -280,19 +276,6 @@ export function ObdProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const startSim = async () => {
-    setErr('');
-    const sim = new SimObd();
-    await sim.start();
-    prevFuelRef.current = null;
-    setSwitches([]);
-    setSource(sim);
-    setFaults(await sim.readFaults());
-    setValidation(await sim.validate());
-    const v = await sim.readVin();
-    if (v && !vin) setVin(v);
-  };
-
   const disconnect = () => {
     if (timerRef.current) clearInterval(timerRef.current);
     source?.close?.();
@@ -383,24 +366,6 @@ export function ObdProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const setSimFuel = (f: Fuel | null) => {
-    if (source instanceof SimObd) source.setFuelDemo(f);
-  };
-
-  const setSimFault = (on: boolean) => {
-    if (source instanceof SimObd) {
-      source.setFaultDemo(on);
-      void source.readFaults().then(setFaults);
-    }
-  };
-
-  const setSimAbnormality = (mode: 'normal' | 'overheat' | 'lowvolt') => {
-    if (source instanceof SimObd) {
-      source.setAbnormalityDemo(mode);
-      setDismissedIds([]);
-    }
-  };
-
   const dismissAlert = (id: string) => {
     setDismissedIds(prev => (prev.includes(id) ? prev : [...prev, id]));
   };
@@ -461,8 +426,8 @@ export function ObdProvider({ children }: { children: ReactNode }) {
   return (
     <ObdCtx.Provider value={{
       source, cur, hist, faults, validation, alerts, dismissedIds, vin, err, busy, rec, switches, canBle,
-      startBle, startSim, disconnect, toggleRecord, refreshFaults, clearFaults, revalidate,
-      dismissAlert, setSimFuel, setSimFault, setSimAbnormality, setVin,
+      startBle, disconnect, toggleRecord, refreshFaults, clearFaults, revalidate,
+      dismissAlert, setVin,
     }}>
       {children}
     </ObdCtx.Provider>
