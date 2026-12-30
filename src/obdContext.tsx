@@ -227,7 +227,6 @@ export function ObdProvider({ children }: { children: ReactNode }) {
       const server = await dev.gatt.connect();
       const svcs: any[] = await server.getPrimaryServices();
       const uartPrefixes = ['0000ffe0', '0000fff0', '000018f0', '6e400001', 'e7810a71'];
-      // Prefer known ELM327/UART services first so we don't accidentally pick a generic/OTA characteristic
       const orderedSvcs = [...svcs].sort((a, b) => {
         const au = String(a.uuid).toLowerCase();
         const bu = String(b.uuid).toLowerCase();
@@ -236,23 +235,34 @@ export function ObdProvider({ children }: { children: ReactNode }) {
         return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
       });
 
-      let writeChar: any = null, notifyChar: any = null, pickedSvc = '';
+      const writeChars: any[] = [];
+      const notifyChars: any[] = [];
+      const mapSummary: string[] = [];
+
       for (const s of orderedSvcs) {
         const chars: any[] = await s.getCharacteristics();
-        const w = chars.find(c => c.properties.write || c.properties.writeWithoutResponse);
-        const n = chars.find(c => c.properties.notify || c.properties.indicate);
-        if (w && n) {
-          writeChar = w;
-          notifyChar = n;
-          pickedSvc = s.uuid;
-          break;
+        const cDesc: string[] = [];
+        for (const c of chars) {
+          const p = c.properties;
+          const flags = [
+            p.read ? 'R' : '',
+            p.write ? 'W' : '',
+            p.writeWithoutResponse ? 'WNR' : '',
+            p.notify ? 'N' : '',
+            p.indicate ? 'I' : '',
+          ].filter(Boolean).join('/');
+          cDesc.push(`${c.uuid}(${flags})`);
+          if (p.write || p.writeWithoutResponse) writeChars.push(c);
+          if (p.notify || p.indicate) notifyChars.push(c);
         }
-        if (!writeChar && w) writeChar = w;
-        if (!notifyChar && n) notifyChar = n;
+        mapSummary.push(`${s.uuid}:[${cDesc.join(',')}]`);
       }
-      if (!writeChar || !notifyChar) throw new Error('No writable + notifiable OBD characteristic found.');
-      logEvent('info', 'obd', `Connected ${dev.name || 'ELM327 BLE'}`, `svc=${pickedSvc || 'mixed'} w=${writeChar.uuid} n=${notifyChar.uuid}`);
-      const g = new GattObd(dev, writeChar, notifyChar, dev.name || 'ELM327 BLE');
+
+      if (writeChars.length === 0 || notifyChars.length === 0) {
+        throw new Error('No writable + notifiable OBD characteristic found.');
+      }
+      logEvent('info', 'obd', `Connected ${dev.name || 'ELM327 BLE'}`, mapSummary.join(' | '));
+      const g = new GattObd(dev, writeChars, notifyChars, dev.name || 'ELM327 BLE');
       await g.start();
       prevFuelRef.current = null;
       setSwitches([]);

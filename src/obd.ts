@@ -212,7 +212,8 @@ export class GattObd implements ObdSource {
   readonly label: string;
   private dev: any;
   private writeChar: any;
-  private notifyChar: any;
+  private writeChars: any[];
+  private notifyChars: any[];
   private buf = '';
   private pending: { timer: ReturnType<typeof setTimeout>; resolve: (s: string) => void } | null = null;
   private pollCount = 0;
@@ -232,14 +233,15 @@ export class GattObd implements ObdSource {
     }
   };
 
-  constructor(dev: any, writeChar: any, notifyChar: any, label: string) {
+  constructor(dev: any, writeChars: any[], notifyChars: any[], label: string) {
     this.dev = dev;
-    this.writeChar = writeChar;
-    this.notifyChar = notifyChar;
+    this.writeChars = writeChars;
+    this.writeChar = writeChars[0];
+    this.notifyChars = notifyChars;
     this.label = label;
   }
 
-  private async raw(cmd: string, timeoutMs = 700): Promise<string> {
+  private async rawOn(char: any, cmd: string, timeoutMs = 700, preferNoResp = false): Promise<string> {
     this.buf = '';
     if (this.pending) {
       clearTimeout(this.pending.timer);
@@ -248,8 +250,17 @@ export class GattObd implements ObdSource {
     }
     const text = cmd + '\r';
     const value = this.enc.encode(text);
-    if (this.writeChar.properties.writeWithoutResponse) await this.writeChar.writeValueWithoutResponse(value);
-    else await this.writeChar.writeValue(value);
+    try {
+      if (preferNoResp && char.properties.writeWithoutResponse) {
+        await char.writeValueWithoutResponse(value);
+      } else if (char.properties.write) {
+        await char.writeValue(value);
+      } else {
+        await char.writeValueWithoutResponse(value);
+      }
+    } catch {
+      if (char.properties.writeWithoutResponse) await char.writeValueWithoutResponse(value);
+    }
     const out = await new Promise<string>(res => {
       this.pending = {
         timer: setTimeout(() => { const b = this.buf; this.buf = ''; this.pending = null; res(b); }, timeoutMs),
@@ -260,15 +271,43 @@ export class GattObd implements ObdSource {
     return out;
   }
 
+  private async raw(cmd: string, timeoutMs = 700): Promise<string> {
+    return this.rawOn(this.writeChar, cmd, timeoutMs);
+  }
+
   async start(): Promise<void> {
-    await this.notifyChar.startNotifications();
-    this.notifyChar.addEventListener('characteristicvaluechanged', this.onNotify);
+    for (const nc of this.notifyChars) {
+      try {
+        await nc.startNotifications();
+        nc.addEventListener('characteristicvaluechanged', this.onNotify);
+      } catch { /* ignore non-subscribable char */ }
+    }
+
+    // Probe each writable characteristic with AT I (both with/without response) to find the active UART channel
+    let probed = '';
+    for (const wc of this.writeChars) {
+      for (const noResp of [false, true]) {
+        const rep = await this.rawOn(wc, 'AT I', 600, noResp);
+        if (rep.trim().length > 0) {
+          this.writeChar = wc;
+          probed = `ok:${wc.uuid}(noResp=${noResp})->${rep.trim()}`;
+          break;
+        }
+      }
+      if (probed) break;
+    }
+
     const z = await this.raw('AT Z', 1200);
     const e0 = await this.raw('AT E0', 500);
     const l0 = await this.raw('AT L0', 500);
     const sp0 = await this.raw('AT SP 0', 500);
     const p00 = await this.raw('01 00', 1200); // wake & lock protocol
-    logEvent('info', 'obd-init', `ATZ=${z.trim()} | 0100=${p00.trim()}`, `E0=${e0.trim()} L0=${l0.trim()} SP0=${sp0.trim()}`);
+    logEvent(
+      'info',
+      'obd-init',
+      `probe=${probed || 'none'} | ATZ=${z.trim()} | 0100=${p00.trim()}`,
+      `E0=${e0.trim()} L0=${l0.trim()} SP0=${sp0.trim()}`,
+    );
   }
 
   async readAll(): Promise<Sample> {
@@ -411,7 +450,9 @@ export class GattObd implements ObdSource {
 
   close(): void {
     try {
-      this.notifyChar?.removeEventListener('characteristicvaluechanged', this.onNotify);
+      for (const nc of this.notifyChars) {
+        nc?.removeEventListener('characteristicvaluechanged', this.onNotify);
+      }
       this.dev?.gatt?.disconnect();
     } catch { /* already gone */ }
   }
