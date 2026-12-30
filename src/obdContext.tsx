@@ -35,11 +35,20 @@ export interface ActiveRec {
   switches: FuelSwitchEvent[];
 }
 
+export interface ObdAlert {
+  id: string;
+  severity: 'critical' | 'warn';
+  title: string;
+  detail: string;
+}
+
 interface ObdCtxValue {
   source: ObdSource | null;
   cur: Sample | null;
   hist: Hist;
   faults: FaultSample[];
+  alerts: ObdAlert[];
+  dismissedIds: string[];
   vin: string;
   err: string;
   busy: boolean;
@@ -52,8 +61,10 @@ interface ObdCtxValue {
   toggleRecord: (vehicleId: number) => Promise<number | null>;
   refreshFaults: () => Promise<void>;
   clearFaults: () => Promise<void>;
+  dismissAlert: (id: string) => void;
   setSimFuel: (f: Fuel | null) => void;
   setSimFault: (on: boolean) => void;
+  setSimAbnormality: (mode: 'normal' | 'overheat' | 'lowvolt') => void;
   setVin: (v: string) => void;
 }
 
@@ -69,6 +80,8 @@ export function ObdProvider({ children }: { children: ReactNode }) {
   const [busy, setBusy] = useState(false);
   const [rec, setRec] = useState<ActiveRec | null>(null);
   const [switches, setSwitches] = useState<FuelSwitchEvent[]>([]);
+  const [dismissedIds, setDismissedIds] = useState<string[]>([]);
+  const lastVibeRef = useRef<string>('');
 
   const prevFuelRef = useRef<Fuel | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -328,11 +341,75 @@ export function ObdProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const setSimAbnormality = (mode: 'normal' | 'overheat' | 'lowvolt') => {
+    if (source instanceof SimObd) {
+      source.setAbnormalityDemo(mode);
+      setDismissedIds([]);
+    }
+  };
+
+  const dismissAlert = (id: string) => {
+    setDismissedIds(prev => (prev.includes(id) ? prev : [...prev, id]));
+  };
+
+  // Evaluate live abnormalities
+  const alerts: ObdAlert[] = [];
+  if (cur) {
+    if (cur.coolant > 105) {
+      alerts.push({
+        id: 'overheat',
+        severity: 'critical',
+        title: `Engine overheating (${Math.round(cur.coolant)} °C)`,
+        detail: 'Coolant is above 105 °C — pull over safely and let the engine cool.',
+      });
+    }
+    if (cur.rpm > 400 && cur.voltage > 0 && cur.voltage < 12.2) {
+      alerts.push({
+        id: 'low-volt',
+        severity: 'warn',
+        title: `Low battery / charging (${cur.voltage.toFixed(1)} V)`,
+        detail: 'Voltage is below 12.2 V while running — check alternator or battery.',
+      });
+    } else if (cur.voltage > 15.0) {
+      alerts.push({
+        id: 'high-volt',
+        severity: 'warn',
+        title: `High charging voltage (${cur.voltage.toFixed(1)} V)`,
+        detail: 'Voltage exceeds 15.0 V — voltage regulator check recommended.',
+      });
+    }
+    if (cur.load > 85 && cur.speed < 15 && cur.rpm > 1200) {
+      alerts.push({
+        id: 'high-load',
+        severity: 'warn',
+        title: `High engine load (${Math.round(cur.load)}%) at low speed`,
+        detail: 'Check clutch/gear selection or uphill strain.',
+      });
+    }
+  }
+  if (faults.length > 0 || cur?.mil) {
+    const codes = faults.map(f => f.code).join(', ');
+    alerts.push({
+      id: `dtc-${codes || 'mil'}`,
+      severity: 'critical',
+      title: `Check-engine alert${codes ? `: ${codes}` : ''}`,
+      detail: faults[0]?.text || 'MIL indicator is active — inspect fault codes in Health.',
+    });
+  }
+
+  useEffect(() => {
+    const crit = alerts.find(a => a.severity === 'critical' && !dismissedIds.includes(a.id));
+    if (crit && lastVibeRef.current !== crit.id) {
+      lastVibeRef.current = crit.id;
+      try { navigator.vibrate?.([140, 70, 140]); } catch { /* ignore */ }
+    }
+  });
+
   return (
     <ObdCtx.Provider value={{
-      source, cur, hist, faults, vin, err, busy, rec, switches, canBle,
+      source, cur, hist, faults, alerts, dismissedIds, vin, err, busy, rec, switches, canBle,
       startBle, startSim, disconnect, toggleRecord, refreshFaults, clearFaults,
-      setSimFuel, setSimFault, setVin,
+      dismissAlert, setSimFuel, setSimFault, setSimAbnormality, setVin,
     }}>
       {children}
     </ObdCtx.Provider>

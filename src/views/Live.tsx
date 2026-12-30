@@ -18,9 +18,9 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
   const refuels = useLiveQuery(() => db.refuels.where('vehicleId').equals(vehicleId).toArray(), [vehicleId]) ?? [];
 
   const {
-    source, cur, hist, faults, vin, err, busy, rec, switches, canBle,
+    source, cur, hist, faults, alerts, vin, err, busy, rec, switches, canBle,
     startBle, startSim, disconnect, toggleRecord, refreshFaults, clearFaults,
-    setSimFuel, setSimFault, setVin,
+    setSimFuel, setSimFault, setSimAbnormality, setVin,
   } = useObd();
 
   const [subTab, setSubTab] = useState<SubTab>('live');
@@ -302,17 +302,29 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
       {/* SUBTAB 3: HEALTH CHECK */}
       {subTab === 'health' && (
         <div className="health-tab">
-          <div className={`health-banner ${faults.length === 0 ? 'ok' : 'warn'}`}>
-            <div className="hb-ico">{faults.length === 0 ? <IconCheck size={20} /> : '!'}</div>
+          <div className={`health-banner ${alerts.length === 0 ? 'ok' : 'warn'}`}>
+            <div className="hb-ico">{alerts.length === 0 ? <IconCheck size={20} /> : '!'}</div>
             <div>
-              <b>{faults.length === 0 ? 'All good' : `${faults.length} fault code${faults.length === 1 ? '' : 's'} found`}</b>
+              <b>{alerts.length === 0 ? 'All good' : `${alerts.length} active alert${alerts.length === 1 ? '' : 's'}`}</b>
               <span>
-                {faults.length === 0
-                  ? 'No confirmed fault codes in the engine or connected modules.'
-                  : 'Review the plain-English explanations below before clearing.'}
+                {alerts.length === 0
+                  ? 'No abnormalities or confirmed fault codes detected.'
+                  : 'Review the live abnormalities and fault codes below.'}
               </span>
             </div>
           </div>
+
+          {alerts.length > 0 && (
+            <div className="detail-card">
+              <h3>Live abnormalities</h3>
+              {alerts.map(a => (
+                <div key={a.id} className={`alert-card ${a.severity}`}>
+                  <b>{a.title}</b>
+                  <span>{a.detail}</span>
+                </div>
+              ))}
+            </div>
+          )}
 
           <div className="td-grid">
             <StatBox label="CHECK-ENGINE" val={cur?.mil || faults.length > 0 ? 'On' : 'Off'} />
@@ -350,9 +362,12 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
               ))
             )}
             {source instanceof SimObd && (
-              <button type="button" className="ghost-sm" style={{ marginTop: 8 }} onClick={() => setSimFault(true)}>
-                Simulate fault (P0420)
-              </button>
+              <div className="chips compact" style={{ marginTop: 10 }}>
+                <button type="button" className="chip" onClick={() => setSimFault(true)}>Sim fault (P0420)</button>
+                <button type="button" className="chip" onClick={() => setSimAbnormality('overheat')}>Sim overheat (112°C)</button>
+                <button type="button" className="chip" onClick={() => setSimAbnormality('lowvolt')}>Sim low 11.6V</button>
+                <button type="button" className="chip" onClick={() => { setSimFault(false); setSimAbnormality('normal'); }}>Reset normal</button>
+              </div>
             )}
           </div>
 

@@ -7,7 +7,7 @@ import LogRefuel from './views/LogRefuel';
 import Fuel from './views/Fuel';
 import Live from './views/Live';
 import Setup from './views/Setup';
-import { IconActivity, IconFuel, IconGauge, IconHome } from './components/Icons';
+import { IconActivity, IconClose, IconFuel, IconGauge, IconHome } from './components/Icons';
 import { ObdProvider, useObd } from './obdContext';
 
 type Tab = 'home' | 'log' | 'fuel' | 'live';
@@ -21,7 +21,8 @@ export default function App() {
 }
 
 function Shell() {
-  const { rec, source } = useObd();
+  const { rec, source, alerts, dismissedIds, dismissAlert } = useObd();
+  const visibleAlerts = alerts.filter(a => !dismissedIds.includes(a.id));
   const vehicles = useLiveQuery(() => db.vehicles.orderBy('name').toArray(), []) ?? [];
   const [tab, setTab] = useState<Tab>('home');
   const [vehicleId, setVehicleId] = useState<number>(0);
@@ -51,6 +52,22 @@ function Shell() {
         </select>
       )}
       <main>
+        {visibleAlerts.length > 0 && (
+          <div className={`alert-banner ${visibleAlerts[0].severity}`} role="alert">
+            <div className="ab-body" onClick={() => setTab('live')}>
+              <b>{visibleAlerts[0].title}</b>
+              <span>{visibleAlerts[0].detail}</span>
+            </div>
+            <button
+              type="button"
+              className="ghost-sm ico-btn"
+              aria-label="Dismiss alert"
+              onClick={() => dismissAlert(visibleAlerts[0].id)}
+            >
+              <IconClose size={14} />
+            </button>
+          </div>
+        )}
         {tab === 'home' && <Home vehicleId={active} goLog={goLog} />}
         {tab === 'log' && (
           <LogRefuel

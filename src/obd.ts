@@ -346,6 +346,7 @@ export class SimObd implements ObdSource {
   private t0 = Date.now();
   injectFault = false;
   manualFuel: Fuel | null = null;
+  abnormality: 'normal' | 'overheat' | 'lowvolt' = 'normal';
 
   private async send(cmd: string): Promise<string> {
     await new Promise(r => setTimeout(r, 40));
@@ -389,8 +390,8 @@ export class SimObd implements ObdSource {
     const t = (now - this.t0) / 1000;
     const speed = Math.max(0, Math.round(44 + 28 * Math.sin(t / 12) + 8 * Math.sin(t / 3.1)));
     const rpm = Math.round(780 + speed * 38 + 120 * Math.sin(t / 4.5));
-    const coolant = Math.round(87 + 3 * Math.sin(t / 60));
-    const voltage = +(14.0 + 0.2 * Math.sin(t / 9)).toFixed(1);
+    const coolant = this.abnormality === 'overheat' ? 112 : Math.round(87 + 3 * Math.sin(t / 60));
+    const voltage = this.abnormality === 'lowvolt' ? 11.6 : +(14.0 + 0.2 * Math.sin(t / 9)).toFixed(1);
     const throttle = Math.min(100, Math.max(12, Math.round(speed * 0.9 + 10)));
     const load = Math.min(100, Math.max(15, Math.round(speed * 0.85 + 14)));
     const odometer = +(48213 + (t / 3600) * 40).toFixed(2);
@@ -401,7 +402,7 @@ export class SimObd implements ObdSource {
       speed,
       rpm,
       load,
-      coolant: t < 5 ? Math.round(52 + t * 5) : coolant,
+      coolant: this.abnormality === 'overheat' ? 112 : (t < 5 ? Math.round(52 + t * 5) : coolant),
       throttle,
       voltage,
       fuelPct: 64,
@@ -426,6 +427,7 @@ export class SimObd implements ObdSource {
   async readVin() { return 'MALC281CLFM012551'; }
   setFaultDemo(on: boolean) { this.injectFault = on; }
   setFuelDemo(f: Fuel | null) { this.manualFuel = f; }
+  setAbnormalityDemo(mode: 'normal' | 'overheat' | 'lowvolt') { this.abnormality = mode; }
 }
 
 export { PIDS_ALL };

@@ -476,6 +476,28 @@ input:focus, select:focus { border-color: var(--ink); outline: none; }
 .fcb-split span { display: block; }
 .fcb-split b { display: inline; font-size: 12px; font-variant-numeric: tabular-nums; }
 
+/* ---- Abnormality Alerts ---- */
+.alert-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  border-radius: 14px; padding: 11px 13px; margin-bottom: 12px; border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+.alert-banner.critical { background: #fef2f2; border-color: #fecaca; }
+.alert-banner.warn { background: #fffbeb; border-color: #fde68a; }
+.ab-body { flex: 1; cursor: pointer; }
+.ab-body b { display: block; font-size: 13px; color: var(--ink); }
+.alert-banner.critical .ab-body b { color: var(--danger); }
+.alert-banner.warn .ab-body b { color: var(--warn); }
+.ab-body span { display: block; font-size: 12px; color: var(--sub); margin-top: 2px; line-height: 1.35; }
+
+.alert-card {
+  border-radius: 10px; padding: 10px 12px; margin: 8px 0; border-left: 3px solid var(--warn);
+  background: var(--panel2);
+}
+.alert-card.critical { border-left-color: var(--danger); background: #fef2f2; }
+.alert-card b { display: block; font-size: 13px; color: var(--ink); }
+.alert-card span { display: block; font-size: 12px; color: var(--sub); margin-top: 2px; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }

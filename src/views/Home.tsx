@@ -64,6 +64,19 @@ export default function Home({
   const sortedDesc = all.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const recentStation = sortedDesc.find(r => r.station?.trim());
 
+  // Check if the latest full fill dropped >25% below historical average for that fuel
+  let mileageAlert: string | null = null;
+  for (const r of sortedDesc) {
+    const mpg = r.id != null ? fillMileage.get(r.id) : undefined;
+    if (mpg != null) {
+      const avg = r.fuel === 'cng' ? cng?.value : pet?.value;
+      if (avg && avg > 0 && mpg < avg * 0.75) {
+        mileageAlert = `${r.fuel.toUpperCase()} mileage dropped to ${fmt1(mpg)} ${kmPerUnitLabel(r.fuel)} (avg ${fmt1(avg)}) — check tire pressure, air filter, or tuning.`;
+      }
+      break;
+    }
+  }
+
   // Build cumulative spend series for current vs previous window
   const chart = buildCumulativeSeries(all, range, now);
 
@@ -150,6 +163,16 @@ export default function Home({
           ))}
         </div>
       </div>
+
+      {/* Mileage Abnormality Alert */}
+      {mileageAlert && (
+        <div className="alert-banner warn" role="alert">
+          <div className="ab-body">
+            <b>Mileage drop detected</b>
+            <span>{mileageAlert}</span>
+          </div>
+        </div>
+      )}
 
       {/* Recently Visited Station Quick-Add */}
       {recentStation?.station && (
