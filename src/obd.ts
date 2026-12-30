@@ -2,6 +2,8 @@
 // Two sources: ELM327 over Web Bluetooth (BLE GATT, classic-BT adapters don't work in
 // browsers) and a simulated car for testing without hardware.
 
+import type { Fuel } from './db';
+
 export interface Sample {
   t: number;
   speed: number;      // km/h
@@ -12,7 +14,8 @@ export interface Sample {
   voltage: number;    // V
   fuelPct: number;    // %
   odometer: number;   // km
-  fuelType: string;   // decoded 01 2F
+  fuelType: string;   // decoded 01 51 / 01 2F
+  activeFuel: Fuel;   // auto-detected 'cng' | 'petrol'
   mil: boolean;
 }
 
@@ -154,8 +157,15 @@ function decodeFuelType(raw: number): string {
   return found.length ? found.join(' + ') : 'Unknown';
 }
 
-// Standard module voltage PID is 04.
-const PIDS_ALL = '01 01 04 0C 0D 0E 11 2F';
+// Standard OBD-II PIDs: 01(MIL), 04(Voltage), 0C(RPM), 0D(Coolant), 0E(Speed), 11(Throttle), 2F(Fuel%), 51(Fuel Type)
+const PIDS_ALL = '01 01 04 0C 0D 0E 11 2F 51';
+
+function decodePid51(code: number): { label: string; active: Fuel } | null {
+  if (code === 0x06 || code === 0x0B || code === 0x0C) return { label: 'CNG (OBD 01 51)', active: 'cng' };
+  if (code === 0x01 || code === 0x02 || code === 0x03 || code === 0x04) return { label: 'Petrol (OBD 01 51)', active: 'petrol' };
+  if (code === 0x09 || code === 0x0A || code === 0x11) return { label: 'Bi-fuel Petrol/CNG', active: 'cng' };
+  return null;
+}
 
 function sampleFrom(raw: string, odoRaw: string, t: number): Sample {
   const bytes = parseResponse(raw, '41') ?? [];
@@ -173,7 +183,8 @@ function sampleFrom(raw: string, odoRaw: string, t: number): Sample {
       if (pid === '0D') vals.coolant = b - 40;
       else if (pid === '0E') vals.speed = b;
       else if (pid === '11') vals.throttle = (b / 255) * 100;
-      else if (pid === '2F') vals.fuelType = b;
+      else if (pid === '2F') vals.fuelPct = (b / 255) * 100;
+      else if (pid === '51') vals.fuelCode = b;
       else if (pid === '04') vals.voltage = b / 2;
       i += 2;
     } else {
@@ -183,17 +194,20 @@ function sampleFrom(raw: string, odoRaw: string, t: number): Sample {
   const odoBytes = parseResponse(odoRaw, '41');
   const odoData = odoBytes?.slice(1) ?? [];
   const odometer = odoData.length >= 4 ? u32(odoData) * 0.001 : 0;
+  const p51 = vals.fuelCode != null ? decodePid51(vals.fuelCode) : null;
+  const activeFuel: Fuel = p51?.active ?? 'petrol';
   return {
     t,
     speed: vals.speed ?? 0,
     rpm: Math.round(vals.rpm ?? 0),
-    load: 0, // computed below if available
+    load: Math.min(100, Math.round((vals.throttle ?? 0) * 0.9)),
     coolant: vals.coolant ?? 0,
     throttle: vals.throttle ?? 0,
     voltage: Math.round((vals.voltage ?? 0) * 10) / 10,
-    fuelPct: 0,
+    fuelPct: Math.round(vals.fuelPct ?? 0),
     odometer,
-    fuelType: decodeFuelType(vals.fuelType ?? 0),
+    fuelType: p51?.label ?? decodeFuelType(vals.fuelCode ?? 0),
+    activeFuel,
     mil: !!(vals.status & 1),
   };
 }
@@ -331,6 +345,7 @@ export class SimObd implements ObdSource {
   readonly label = 'simulated car';
   private t0 = Date.now();
   injectFault = false;
+  manualFuel: Fuel | null = null;
 
   private async send(cmd: string): Promise<string> {
     await new Promise(r => setTimeout(r, 40));
@@ -379,17 +394,20 @@ export class SimObd implements ObdSource {
     const throttle = Math.min(100, Math.max(12, Math.round(speed * 0.9 + 10)));
     const load = Math.min(100, Math.max(15, Math.round(speed * 0.85 + 14)));
     const odometer = +(48213 + (t / 3600) * 40).toFixed(2);
+    // Simulate realistic warm-up auto-conversion: starts on Petrol, converts to CNG after 5s (or manual override)
+    const activeFuel: Fuel = this.manualFuel ?? (t < 5 ? 'petrol' : 'cng');
     return {
       t: now,
       speed,
       rpm,
       load,
-      coolant,
+      coolant: t < 5 ? Math.round(52 + t * 5) : coolant,
       throttle,
       voltage,
       fuelPct: 64,
       odometer,
-      fuelType: 'Gas/CNG',
+      fuelType: activeFuel === 'cng' ? 'CNG (auto-converted)' : 'Petrol (warm-up)',
+      activeFuel,
       mil: this.injectFault,
     };
   }
@@ -407,6 +425,7 @@ export class SimObd implements ObdSource {
   async clearFaults() { await this.send('04 01'); }
   async readVin() { return 'MALC281CLFM012551'; }
   setFaultDemo(on: boolean) { this.injectFault = on; }
+  setFuelDemo(f: Fuel | null) { this.manualFuel = f; }
 }
 
 export { PIDS_ALL };

@@ -1,27 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db';
 import type { Trip } from '../db';
-import {
-  GattObd, SimObd, type FaultSample, type ObdSource, type Sample,
-} from '../obd';
+import { SimObd } from '../obd';
+import { useObd } from '../obdContext';
 import { fmt1, fmtINR, kmPerUnitLabel } from '../fuel';
 import { IconCheck, IconRotate } from '../components/Icons';
 
 type SubTab = 'live' | 'trips' | 'health' | 'car';
-type Hist = {
-  speed: number[];
-  rpm: number[];
-  load: number[];
-  coolant: number[];
-  throttle: number[];
-  voltage: number[];
-};
-
-const emptyHist = (): Hist => ({
-  speed: [], rpm: [], load: [], coolant: [], throttle: [], voltage: [],
-});
-const keep = (a: number[], v: number) => (a.length >= 60 ? [...a.slice(-59), v] : [...a, v]);
 
 export default function Live({ vehicleId }: { vehicleId: number }) {
   const vehicle = useLiveQuery(() => db.vehicles.where('id').equals(vehicleId).first(), [vehicleId]);
@@ -31,29 +17,13 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
   ) ?? [];
   const refuels = useLiveQuery(() => db.refuels.where('vehicleId').equals(vehicleId).toArray(), [vehicleId]) ?? [];
 
-  const [subTab, setSubTab] = useState<SubTab>('live');
-  const [source, setSource] = useState<ObdSource | null>(null);
-  const [hist, setHist] = useState<Hist>(emptyHist);
-  const [cur, setCur] = useState<Sample | null>(null);
-  const [faults, setFaults] = useState<FaultSample[]>([]);
-  const [vin, setVin] = useState<string>('');
-  const [err, setErr] = useState('');
-  const [busy, setBusy] = useState(false);
+  const {
+    source, cur, hist, faults, vin, err, busy, rec, switches, canBle,
+    startBle, startSim, disconnect, toggleRecord, refreshFaults, clearFaults,
+    setSimFuel, setSimFault, setVin,
+  } = useObd();
 
-  // Recording state
-  const [rec, setRec] = useState<{
-    t0: number;
-    odo0: number;
-    peakRpm: number;
-    topSpeed: number;
-    vSum: number;
-    n: number;
-    distKm: number;
-    lastTick: number;
-    movingSec: number;
-    stillSec: number;
-    buckets: [number, number, number, number, number];
-  } | null>(null);
+  const [subTab, setSubTab] = useState<SubTab>('live');
   const [selectedTripId, setSelectedTripId] = useState<number | null>(null);
 
   // Vehicle editable details
@@ -69,174 +39,12 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
     setModelYear(vehicle.modelYear ?? '');
     setEngine(vehicle.engine ?? '');
     setEmissions(vehicle.emissions ?? 'BS6 / EOBD');
-    if (vehicle.vin) setVin(vehicle.vin);
-  }, [vehicle]);
+    if (vehicle.vin && !vin) setVin(vehicle.vin);
+  }, [vehicle, vin, setVin]);
 
-  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
-  const sourceRef = useRef<ObdSource | null>(null);
-  sourceRef.current = source;
-
-  const canBle = typeof navigator !== 'undefined' && 'bluetooth' in navigator;
-
-  useEffect(() => {
-    return () => {
-      if (timer.current) clearInterval(timer.current);
-      sourceRef.current?.close?.();
-    };
-  }, []);
-
-  // Poll loop
-  useEffect(() => {
-    if (!source) return;
-    let alive = true;
-    const tick = async () => {
-      try {
-        const s = await source.readAll();
-        if (!alive) return;
-        setCur(s);
-        setHist(h => ({
-          speed: keep(h.speed, s.speed),
-          rpm: keep(h.rpm, s.rpm),
-          load: keep(h.load, s.load),
-          coolant: keep(h.coolant, s.coolant),
-          throttle: keep(h.throttle, s.throttle),
-          voltage: keep(h.voltage, s.voltage),
-        }));
-        setRec(r => {
-          if (!r) return null;
-          const now = Date.now();
-          const dtSec = Math.max(0.2, Math.min(5, (now - r.lastTick) / 1000));
-          const deltaKm = (s.speed * dtSec) / 3600;
-          const nextBuckets: [number, number, number, number, number] = [...r.buckets];
-          if (s.speed < 1) nextBuckets[0] += dtSec;
-          else if (s.speed <= 20) nextBuckets[1] += dtSec;
-          else if (s.speed <= 40) nextBuckets[2] += dtSec;
-          else if (s.speed <= 60) nextBuckets[3] += dtSec;
-          else nextBuckets[4] += dtSec;
-
-          return {
-            ...r,
-            peakRpm: Math.max(r.peakRpm, s.rpm),
-            topSpeed: Math.max(r.topSpeed, s.speed),
-            vSum: r.vSum + s.voltage,
-            n: r.n + 1,
-            distKm: r.distKm + deltaKm,
-            lastTick: now,
-            movingSec: r.movingSec + (s.speed >= 1 ? dtSec : 0),
-            stillSec: r.stillSec + (s.speed < 1 ? dtSec : 0),
-            buckets: nextBuckets,
-          };
-        });
-      } catch { /* single dropped poll */ }
-    };
-    void tick();
-    timer.current = setInterval(() => void tick(), 900);
-    return () => {
-      alive = false;
-      if (timer.current) clearInterval(timer.current);
-    };
-  }, [source]);
-
-  const startBle = async () => {
-    setErr('');
-    setBusy(true);
-    try {
-      const nav: any = navigator;
-      const dev = await nav.bluetooth.requestDevice({
-        acceptAllDevices: true,
-        optionalServices: [
-          '0000ffe0-0000-1000-8000-00805f9b34fb',
-          '0000fff0-0000-1000-8000-00805f9b34fb',
-          'e7810a71-73ae-499d-8c15-faa9aef0c3f2',
-          '6e400001-b5a3-f393-e0a9-e50e24dcca9e',
-        ],
-      });
-      const server = await dev.gatt.connect();
-      const svcs = await server.getPrimaryServices();
-      let writeChar: any = null, notifyChar: any = null;
-      for (const s of svcs) {
-        const chars = await s.getCharacteristics();
-        for (const c of chars) {
-          if (!writeChar && (c.properties.write || c.properties.writeWithoutResponse)) writeChar = c;
-          if (!notifyChar && c.properties.notify) notifyChar = c;
-        }
-      }
-      if (!writeChar || !notifyChar) throw new Error('No writable + notifiable OBD characteristic found.');
-      const g = new GattObd(dev, writeChar, notifyChar, dev.name || 'ELM327 BLE');
-      await g.start();
-      setSource(g);
-      setFaults(await g.readFaults());
-      const v = await g.readVin?.();
-      if (v) setVin(v);
-    } catch (e: any) {
-      setErr(e?.message || 'Bluetooth connection cancelled.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const startSim = async () => {
-    setErr('');
-    const sim = new SimObd();
-    await sim.start();
-    setSource(sim);
-    setFaults(await sim.readFaults());
-    const v = await sim.readVin();
-    if (v && !vin) setVin(v);
-  };
-
-  const disconnect = () => {
-    if (timer.current) clearInterval(timer.current);
-    source?.close?.();
-    setSource(null);
-    setCur(null);
-    setHist(emptyHist());
-    setRec(null);
-  };
-
-  const toggleRecord = async () => {
-    if (!rec) {
-      setRec({
-        t0: Date.now(),
-        odo0: cur?.odometer ?? 0,
-        peakRpm: cur?.rpm ?? 0,
-        topSpeed: cur?.speed ?? 0,
-        vSum: cur?.voltage ?? 14,
-        n: 1,
-        distKm: 0,
-        lastTick: Date.now(),
-        movingSec: 0,
-        stillSec: 0,
-        buckets: [0, 0, 0, 0, 0],
-      });
-    } else {
-      const dur = Math.max(1, Math.round((Date.now() - rec.t0) / 1000));
-      const distKm = +Math.max(rec.distKm, (cur?.odometer ?? rec.odo0) - rec.odo0).toFixed(2);
-      const latestFuelPrice = refuels.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]?.unitPrice ?? 95;
-      const primaryFuel = vehicle?.fuels[0] ?? 'cng';
-      const estMileage = primaryFuel === 'cng' ? 18 : 13;
-      const fuelUnits = +(distKm / estMileage).toFixed(2);
-      const costInr = Math.round(fuelUnits * latestFuelPrice);
-
-      const newId = await db.trips.add({
-        vehicleId,
-        startOdo: Math.round(rec.odo0),
-        endOdo: Math.round(rec.odo0 + distKm),
-        durationSec: dur,
-        startedAt: new Date(rec.t0).toISOString(),
-        faults: faults.length,
-        peakRpm: Math.round(rec.peakRpm),
-        avgVoltage: +(rec.vSum / Math.max(1, rec.n)).toFixed(2),
-        distanceKm: distKm,
-        fuelUnits,
-        costInr,
-        mileage: estMileage,
-        topSpeed: Math.round(rec.topSpeed),
-        movingSec: Math.round(rec.movingSec),
-        stillSec: Math.round(rec.stillSec),
-        speedBuckets: rec.buckets.map(b => Math.round(b)) as [number, number, number, number, number],
-      });
-      setRec(null);
+  const handleRecord = async () => {
+    const newId = await toggleRecord(vehicleId);
+    if (newId != null) {
       setSelectedTripId(newId);
       setSubTab('trips');
     }
@@ -271,7 +79,8 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
     0,
   );
 
-  // Connect screen if no OBD source yet (still allow viewing Past trips & My car!)
+  const latestSwitch = switches[0];
+
   return (
     <div className="screen obd-screen">
       {/* Top Bar */}
@@ -284,7 +93,7 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
         </div>
         <div className="obd-top-acts">
           {source ? (
-            <button type="button" className={rec ? 'trip-btn rec' : 'trip-btn'} onClick={() => void toggleRecord()}>
+            <button type="button" className={rec ? 'trip-btn rec' : 'trip-btn'} onClick={() => void handleRecord()}>
               {rec ? `Stop (${fmtDur(Math.round((Date.now() - rec.t0) / 1000))})` : 'Start trip'}
             </button>
           ) : (
@@ -296,7 +105,7 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
         </div>
       </div>
 
-      {/* 4 Sub-Tabs matching YouTube OBD design */}
+      {/* 4 Sub-Tabs */}
       <div className="subtabs" role="tablist">
         {([
           ['live', 'Live'],
@@ -323,7 +132,7 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
           {!source ? (
             <div className="conn">
               <p className="sub">
-                Connect an ELM327 BLE adapter for live speed, RPM, coolant, battery, VIN, and automatic kilometer tracking.
+                Connect an ELM327 BLE adapter to auto-capture Petrol ↔ CNG conversions, live speed, RPM, coolant, and odometer km. Stays active while you switch tabs.
               </p>
               {canBle ? (
                 <button className="cta" disabled={busy} onClick={() => void startBle()}>
@@ -341,6 +150,25 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
             </div>
           ) : (
             <>
+              {/* Active Fuel & Auto-Conversion Banner */}
+              <div className={`fuel-conv-bar ${cur?.activeFuel === 'cng' ? 'cng' : 'petrol'}`}>
+                <div>
+                  <span className="fcb-lbl">OBD ACTIVE FUEL</span>
+                  <b>{cur?.activeFuel === 'cng' ? 'CNG' : 'PETROL'}</b>
+                  <span className="fcb-sub">
+                    {latestSwitch
+                      ? `Converted ${latestSwitch.from.toUpperCase()} → ${latestSwitch.to.toUpperCase()} at ${latestSwitch.coolant} °C`
+                      : cur?.fuelType || 'Monitoring OBD fuel type'}
+                  </span>
+                </div>
+                {rec && (
+                  <div className="fcb-split">
+                    <span>CNG <b>{fmt1(rec.cngKm)} km</b></span>
+                    <span>Petrol <b>{fmt1(rec.petrolKm)} km</b></span>
+                  </div>
+                )}
+              </div>
+
               {/* Dual Circular Gauges: Engine Speed + Road Speed */}
               <div className="dial-row">
                 <DialGauge label="Engine Speed" value={cur?.rpm ?? 0} max={7000} unit="rpm" />
@@ -381,9 +209,16 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
                 />
               </div>
 
+              {source instanceof SimObd && (
+                <div className="chips compact">
+                  <button type="button" className="chip" onClick={() => setSimFuel('petrol')}>Sim: Petrol</button>
+                  <button type="button" className="chip" onClick={() => setSimFuel('cng')}>Sim: CNG</button>
+                  <button type="button" className="chip" onClick={() => setSimFuel(null)}>Sim: Auto warm-up</button>
+                </div>
+              )}
+
               <div className="miles">
                 <span className="tag">Odometer: <b>{latestOdo ? `${Math.round(latestOdo)} km` : '—'}</b></span>
-                <span className="tag">Fuel: <b>{cur?.fuelType || primaryFuel.toUpperCase()}</b></span>
                 <button type="button" className="ghost-sm" onClick={disconnect}>Disconnect</button>
               </div>
             </>
@@ -421,11 +256,23 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
                     <StatBox label="FUEL" val={`${fmt1(activeTrip.fuelUnits ?? 0)} ${primaryFuel === 'cng' ? 'kg' : 'L'}`} />
                     <StatBox label="COST" val={fmtINR(activeTrip.costInr ?? 0)} />
                     <StatBox label="MILEAGE" val={`${fmt1(activeTrip.mileage ?? 0)} ${kmPerUnitLabel(primaryFuel)}`} />
+                    <StatBox label="CNG SPLIT" val={`${fmt1(activeTrip.cngKm ?? 0)} km`} />
+                    <StatBox label="PETROL SPLIT" val={`${fmt1(activeTrip.petrolKm ?? 0)} km`} />
                     <StatBox label="TOP SPEED" val={`${activeTrip.topSpeed ?? 0} km/h`} />
                     <StatBox label="HIGHEST RPM" val={`${activeTrip.peakRpm ?? 0}`} />
-                    <StatBox label="STANDING STILL" val={fmtDur(activeTrip.stillSec ?? 0)} />
-                    <StatBox label="MOVING" val={fmtDur(activeTrip.movingSec ?? activeTrip.durationSec)} />
                   </div>
+
+                  {activeTrip.switches && activeTrip.switches.length > 0 && (
+                    <div className="detail-card">
+                      <h3>Fuel conversions ({activeTrip.switches.length})</h3>
+                      {activeTrip.switches.map((sw, i) => (
+                        <div key={i} className="drow">
+                          <span>{sw.from.toUpperCase()} → {sw.to.toUpperCase()}</span>
+                          <b>{sw.odometer} km · {sw.coolant} °C</b>
+                        </div>
+                      ))}
+                    </div>
+                  )}
 
                   {activeTrip.speedBuckets && (
                     <div className="detail-card">
@@ -480,11 +327,11 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
               <div className="faultrow">
                 {source && (
                   <>
-                    <button type="button" className="ghost-sm" onClick={() => source.readFaults().then(setFaults)}>
+                    <button type="button" className="ghost-sm" onClick={() => void refreshFaults()}>
                       <IconRotate size={13} /> Check again
                     </button>
                     {faults.length > 0 && (
-                      <button type="button" className="ghost-sm danger" onClick={() => source.clearFaults().then(() => setFaults([]))}>
+                      <button type="button" className="ghost-sm danger" onClick={() => void clearFaults()}>
                         Clear
                       </button>
                     )}
@@ -503,15 +350,7 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
               ))
             )}
             {source instanceof SimObd && (
-              <button
-                type="button"
-                className="ghost-sm"
-                style={{ marginTop: 8 }}
-                onClick={() => {
-                  source.setFaultDemo(true);
-                  void source.readFaults().then(setFaults);
-                }}
-              >
+              <button type="button" className="ghost-sm" style={{ marginTop: 8 }} onClick={() => setSimFault(true)}>
                 Simulate fault (P0420)
               </button>
             )}
@@ -604,7 +443,7 @@ function DialGauge({
   const pct = Math.max(0, Math.min(1, value / max));
   const r = 46;
   const circ = 2 * Math.PI * r;
-  const arc = circ * 0.75; // 270 deg sweep
+  const arc = circ * 0.75;
   const dash = `${(pct * arc).toFixed(1)} ${circ.toFixed(1)}`;
   const stroke = accent === 'sky' ? 'var(--acc2)' : 'var(--acc)';
 

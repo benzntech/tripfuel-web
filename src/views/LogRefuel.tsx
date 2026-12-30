@@ -4,6 +4,7 @@ import { db } from '../db';
 import type { Fuel, PaymentMethod, Refuel } from '../db';
 import { fmt1, fmtINR, kmPerUnitLabel, qtyLabel } from '../fuel';
 import { prepareImageDataUrl, scanOdometerImage, scanPumpImage } from '../ocr';
+import { useObd } from '../obdContext';
 import {
   IconCamera, IconCheck, IconClose, IconFuel, IconPin, IconRotate, IconUpload,
 } from '../components/Icons';
@@ -35,16 +36,20 @@ export default function LogRefuel({
   const refuels = useLiveQuery(() => db.refuels.where('vehicleId').equals(vehicleId).toArray(), [vehicleId]);
   const fuels: Fuel[] = vehicle?.fuels ?? ['cng'];
 
+  const { cur } = useObd();
   const [step, setStep] = useState<Step>(1);
-  const [fuel, setFuel] = useState<Fuel>(fuels[0]);
-  useEffect(() => { if (vehicle && !vehicle.fuels.includes(fuel)) setFuel(vehicle.fuels[0]); }, [vehicle, fuel]);
+  const [fuel, setFuel] = useState<Fuel>(() => cur?.activeFuel ?? fuels[0]);
+  useEffect(() => {
+    if (cur?.activeFuel && fuels.includes(cur.activeFuel)) setFuel(cur.activeFuel);
+    else if (vehicle && !vehicle.fuels.includes(fuel)) setFuel(vehicle.fuels[0]);
+  }, [vehicle, fuel, cur?.activeFuel]);
 
   // Core numeric fields
   const [totalStr, setTotalStr] = useState('');
   const [priceStr, setPriceStr] = useState('');
   const [qtyStr, setQtyStr] = useState('');
   const [step2Mode, setStep2Mode] = useState<Step2Mode>('price');
-  const [odoStr, setOdoStr] = useState('');
+  const [odoStr, setOdoStr] = useState(() => (cur?.odometer ? String(Math.round(cur.odometer)) : ''));
   const [fillType, setFillType] = useState<'full' | 'partial'>('full');
 
   // Additional & Advanced details

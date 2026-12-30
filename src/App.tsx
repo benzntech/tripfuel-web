@@ -8,10 +8,20 @@ import Fuel from './views/Fuel';
 import Live from './views/Live';
 import Setup from './views/Setup';
 import { IconActivity, IconFuel, IconGauge, IconHome } from './components/Icons';
+import { ObdProvider, useObd } from './obdContext';
 
 type Tab = 'home' | 'log' | 'fuel' | 'live';
 
 export default function App() {
+  return (
+    <ObdProvider>
+      <Shell />
+    </ObdProvider>
+  );
+}
+
+function Shell() {
+  const { rec, source } = useObd();
   const vehicles = useLiveQuery(() => db.vehicles.orderBy('name').toArray(), []) ?? [];
   const [tab, setTab] = useState<Tab>('home');
   const [vehicleId, setVehicleId] = useState<number>(0);
@@ -30,7 +40,7 @@ export default function App() {
     { key: 'home', label: 'Home', icon: <IconHome size={19} /> },
     { key: 'log', label: 'Log refuel', icon: <IconFuel size={19} /> },
     { key: 'fuel', label: 'Fuel', icon: <IconGauge size={19} /> },
-    { key: 'live', label: 'Live', icon: <IconActivity size={19} /> },
+    { key: 'live', label: rec ? 'Live ●' : source ? 'Live ○' : 'Live', icon: <IconActivity size={19} /> },
   ];
 
   return (

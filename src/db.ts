@@ -39,6 +39,14 @@ export interface Refuel {
   createdAt: string;      // ISO
 }
 
+export interface FuelSwitchEvent {
+  at: string;          // ISO timestamp
+  from: Fuel;
+  to: Fuel;
+  odometer: number;    // km
+  coolant: number;     // °C
+}
+
 export interface Trip {
   id?: number;
   vehicleId: number;
@@ -62,6 +70,11 @@ export interface Trip {
   movingSec?: number;
   stillSec?: number;
   speedBuckets?: [number, number, number, number, number]; // stopped, 1-20, 20-40, 40-60, 60+
+  cngKm?: number;
+  petrolKm?: number;
+  cngKg?: number;
+  petrolL?: number;
+  switches?: FuelSwitchEvent[];
 }
 
 interface AppDB extends Dexie {
