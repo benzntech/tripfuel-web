@@ -1,0 +1,85 @@
+export interface NearbyPump {
+  name: string;
+  brand?: string;
+  address?: string;
+  fuels: string[];
+  distanceM: number;
+  lat: number;
+  lng: number;
+}
+
+export function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371000;
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return Math.round(2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+}
+
+/**
+ * Free, zero-API-key lookup of nearby petrol/CNG pumps via OpenStreetMap Overpass,
+ * plus Nominatim reverse-geocoding for road/locality context.
+ */
+export async function fetchNearbyPumps(lat: number, lng: number): Promise<{
+  pumps: NearbyPump[];
+  area?: string;
+}> {
+  const pumps: NearbyPump[] = [];
+  let area: string | undefined;
+
+  const overPassQuery = `[out:json][timeout:6];(node["amenity"="fuel"](around:500,${lat},${lng});way["amenity"="fuel"](around:500,${lat},${lng}););out center tags;`;
+
+  const overPassReq = fetch('https://overpass-api.de/api/interpreter', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: 'data=' + encodeURIComponent(overPassQuery),
+    signal: AbortSignal.timeout(6500),
+  })
+    .then(r => (r.ok ? r.json() : null))
+    .then(json => {
+      const els: any[] = json?.elements ?? [];
+      for (const el of els) {
+        const pLat = el.lat ?? el.center?.lat;
+        const pLng = el.lon ?? el.center?.lon;
+        if (pLat == null || pLng == null) continue;
+        const tags = el.tags ?? {};
+        const name = tags.name || tags.brand || tags.operator || 'Fuel Station';
+        const fuels: string[] = [];
+        if (tags['fuel:cng'] === 'yes') fuels.push('CNG');
+        if (tags['fuel:octane_91'] === 'yes' || tags['fuel:petrol'] === 'yes') fuels.push('Petrol');
+        if (tags['fuel:diesel'] === 'yes') fuels.push('Diesel');
+        const addrParts = [tags['addr:street'], tags['addr:suburb'], tags['addr:city']].filter(Boolean);
+        pumps.push({
+          name,
+          brand: tags.brand,
+          address: addrParts.length ? addrParts.join(', ') : undefined,
+          fuels,
+          distanceM: haversineMeters(lat, lng, pLat, pLng),
+          lat: pLat,
+          lng: pLng,
+        });
+      }
+      pumps.sort((a, b) => a.distanceM - b.distanceM);
+    })
+    .catch(() => { /* offline or Overpass busy */ });
+
+  const nomReq = fetch(
+    `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=16`,
+    { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5500) },
+  )
+    .then(r => (r.ok ? r.json() : null))
+    .then(json => {
+      const a = json?.address;
+      if (a) {
+        const parts = [a.road, a.suburb || a.neighbourhood, a.city || a.town || a.village].filter(Boolean);
+        if (parts.length) area = parts.slice(0, 2).join(', ');
+      }
+    })
+    .catch(() => { /* offline */ });
+
+  await Promise.all([overPassReq, nomReq]);
+  return { pumps: pumps.slice(0, 5), area };
+}

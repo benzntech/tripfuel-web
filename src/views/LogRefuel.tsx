@@ -4,6 +4,7 @@ import { db } from '../db';
 import type { Fuel, PaymentMethod, Refuel } from '../db';
 import { fmt1, fmtINR, kmPerUnitLabel, qtyLabel } from '../fuel';
 import { estimateFuelNeedlePct, prepareImageDataUrl, scanOdometerImage, scanPumpImage } from '../ocr';
+import { fetchNearbyPumps, haversineMeters, type NearbyPump } from '../geo';
 import { useObd } from '../obdContext';
 import {
   IconCamera, IconCheck, IconClose, IconFuel, IconPin, IconRotate, IconUpload,
@@ -63,9 +64,12 @@ export default function LogRefuel({
   const [passengers, setPassengers] = useState(1);
   const [dateTime, setDateTime] = useState(() => toLocalInputValue(new Date()));
 
-  // GPS
+  // GPS & Free OpenStreetMap Pump Lookup
   const [loc, setLoc] = useState<{ lat: number; lng: number } | null>(null);
   const [locLoading, setLocLoading] = useState(false);
+  const [nearbyPumps, setNearbyPumps] = useState<NearbyPump[]>([]);
+  const [gpsArea, setGpsArea] = useState<string>('');
+  const [pumpLookupBusy, setPumpLookupBusy] = useState(false);
 
   // Photos & OCR
   const [photo, setPhoto] = useState<string | undefined>(undefined);
@@ -99,15 +103,29 @@ export default function LogRefuel({
 
   useEffect(() => { grabGps(); }, [grabGps]);
 
-  // Local pump geofencing: auto-fill station if GPS is within 200m of a previously visited station
+  // Local pump geofencing + Free OpenStreetMap Overpass/Nominatim pump lookup
   useEffect(() => {
-    if (!loc || station || !refuels) return;
-    const match = refuels.find(r =>
+    if (!loc) return;
+    const match = (refuels ?? []).find(r =>
       r.station && r.lat != null && r.lng != null &&
       haversineMeters(loc.lat, loc.lng, r.lat, r.lng) <= 200,
     );
-    if (match?.station) setStation(match.station);
-  }, [loc, station, refuels]);
+    if (match?.station && !station) setStation(match.station);
+
+    let active = true;
+    setPumpLookupBusy(true);
+    void fetchNearbyPumps(loc.lat, loc.lng).then(({ pumps, area }) => {
+      if (!active) return;
+      setPumpLookupBusy(false);
+      setNearbyPumps(pumps);
+      if (area) setGpsArea(area);
+      if (!station && !match?.station && pumps[0] && pumps[0].distanceM <= 250) {
+        const label = pumps[0].address ? `${pumps[0].name} · ${pumps[0].address}` : pumps[0].name;
+        setStation(label);
+      }
+    });
+    return () => { active = false; };
+  }, [loc]);
 
   const sortedAll = (refuels ?? []).slice().sort((a, b) => b.odometer - a.odometer);
   const lastOdoAny = sortedAll[0]?.odometer;
@@ -607,7 +625,7 @@ export default function LogRefuel({
               <span className="gps-inline">
                 {loc ? (
                   <a className="tag ok" href={`https://maps.google.com/?q=${loc.lat},${loc.lng}`} target="_blank" rel="noreferrer">
-                    <IconCheck size={13} /> {loc.lat}, {loc.lng}
+                    <IconCheck size={13} /> {gpsArea || `${loc.lat}, ${loc.lng}`}
                   </a>
                 ) : (
                   <span className="tag">{locLoading ? 'Getting GPS…' : 'Unavailable'}</span>
@@ -743,6 +761,33 @@ export default function LogRefuel({
               onChange={e => setStation(e.target.value)}
               autoFocus
             />
+            {pumpLookupBusy && <p className="hint">Searching nearby pumps via OpenStreetMap…</p>}
+            {nearbyPumps.length > 0 && (
+              <div style={{ marginTop: 10 }}>
+                <span className="top-lbl">NEARBY PUMPS (FREE OSM)</span>
+                <div className="pay-list" style={{ marginTop: 6 }}>
+                  {nearbyPumps.map((p, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      className="pay-opt"
+                      onClick={() => {
+                        setStation(p.address ? `${p.name} · ${p.address}` : p.name);
+                        setStationSheet(false);
+                      }}
+                    >
+                      <span style={{ textAlign: 'left' }}>
+                        <b style={{ display: 'block', fontSize: 13 }}>{p.name}</b>
+                        <small style={{ color: 'var(--sub)' }}>
+                          {p.distanceM}m{p.fuels.length ? ` · ${p.fuels.join('/')}` : ''}{p.address ? ` · ${p.address}` : ''}
+                        </small>
+                      </span>
+                      <span>+</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             {recentStations.length > 0 && (
               <div className="chips compact">
                 {recentStations.map(s => (
@@ -785,15 +830,4 @@ function ScanStatus({ state }: { state: ScanState }) {
 function toLocalInputValue(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const R = 6371000;
-  const toRad = (d: number) => (d * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
