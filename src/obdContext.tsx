@@ -229,16 +229,33 @@ export function ObdProvider({ children }: { children: ReactNode }) {
         dev = await nav.bluetooth.requestDevice({ acceptAllDevices: true });
       }
       const server = await dev.gatt.connect();
-      const svcs = await server.getPrimaryServices();
-      let writeChar: any = null, notifyChar: any = null;
-      for (const s of svcs) {
-        const chars = await s.getCharacteristics();
-        for (const c of chars) {
-          if (!writeChar && (c.properties.write || c.properties.writeWithoutResponse)) writeChar = c;
-          if (!notifyChar && c.properties.notify) notifyChar = c;
+      const svcs: any[] = await server.getPrimaryServices();
+      const uartPrefixes = ['0000ffe0', '0000fff0', '000018f0', '6e400001', 'e7810a71'];
+      // Prefer known ELM327/UART services first so we don't accidentally pick a generic/OTA characteristic
+      const orderedSvcs = [...svcs].sort((a, b) => {
+        const au = String(a.uuid).toLowerCase();
+        const bu = String(b.uuid).toLowerCase();
+        const ai = uartPrefixes.findIndex(p => au.startsWith(p));
+        const bi = uartPrefixes.findIndex(p => bu.startsWith(p));
+        return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
+      });
+
+      let writeChar: any = null, notifyChar: any = null, pickedSvc = '';
+      for (const s of orderedSvcs) {
+        const chars: any[] = await s.getCharacteristics();
+        const w = chars.find(c => c.properties.write || c.properties.writeWithoutResponse);
+        const n = chars.find(c => c.properties.notify || c.properties.indicate);
+        if (w && n) {
+          writeChar = w;
+          notifyChar = n;
+          pickedSvc = s.uuid;
+          break;
         }
+        if (!writeChar && w) writeChar = w;
+        if (!notifyChar && n) notifyChar = n;
       }
       if (!writeChar || !notifyChar) throw new Error('No writable + notifiable OBD characteristic found.');
+      logEvent('info', 'obd', `Connected ${dev.name || 'ELM327 BLE'}`, `svc=${pickedSvc || 'mixed'} w=${writeChar.uuid} n=${notifyChar.uuid}`);
       const g = new GattObd(dev, writeChar, notifyChar, dev.name || 'ELM327 BLE');
       await g.start();
       prevFuelRef.current = null;
