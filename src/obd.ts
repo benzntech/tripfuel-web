@@ -160,16 +160,25 @@ const PIDS_ALL = '01 01 04 0C 0D 0E 11 2F';
 function sampleFrom(raw: string, odoRaw: string, t: number): Sample {
   const bytes = parseResponse(raw, '41') ?? [];
   const vals: Record<string, number> = {};
-  for (let i = 0; i < bytes.length; i += 2) {
+  for (let i = 0; i < bytes.length;) {
     const pid = bytes[i];
-    const data = bytes.slice(i + 1, i + 3); // 2 data bytes, except 1D handled separately
-    if (pid === '0C') vals.rpm = u16(data) / 4;
-    else if (pid === '0D') vals.coolant = u8([data[0]]) - 40;
-    else if (pid === '0E') vals.speed = u8([data[0]]);
-    else if (pid === '11') vals.throttle = (u8([data[0]]) / 255) * 100;
-    else if (pid === '2F') vals.fuelType = u8([data[0]]);
-    else if (pid === '04') vals.voltage = u8([data[0]]) / 2;
-    else if (pid === '01') vals.status = u8([data[0]]);
+    if (pid === '0C' && i + 2 < bytes.length) {
+      vals.rpm = u16(bytes.slice(i + 1, i + 3)) / 4;
+      i += 3;
+    } else if (pid === '01' && i + 4 < bytes.length) {
+      vals.status = u8([bytes[i + 1]]);
+      i += 5;
+    } else if (i + 1 < bytes.length) {
+      const b = u8([bytes[i + 1]]);
+      if (pid === '0D') vals.coolant = b - 40;
+      else if (pid === '0E') vals.speed = b;
+      else if (pid === '11') vals.throttle = (b / 255) * 100;
+      else if (pid === '2F') vals.fuelType = b;
+      else if (pid === '04') vals.voltage = b / 2;
+      i += 2;
+    } else {
+      break;
+    }
   }
   const odoBytes = parseResponse(odoRaw, '41');
   const odoData = odoBytes?.slice(1) ?? [];
@@ -360,12 +369,29 @@ export class SimObd implements ObdSource {
 
   async start() { /* nothing to init */ }
   async readAll(): Promise<Sample> {
-    const raw = await this.send(PIDS_ALL);
-    const odo = await this.send('01 1D');
-    const s = sampleFrom(raw, odo, Date.now());
-    s.load = Math.min(100, Math.round(s.speed / 1.6));
-    s.fuelPct = 64;
-    return s;
+    await new Promise(r => setTimeout(r, 40));
+    const now = Date.now();
+    const t = (now - this.t0) / 1000;
+    const speed = Math.max(0, Math.round(44 + 28 * Math.sin(t / 12) + 8 * Math.sin(t / 3.1)));
+    const rpm = Math.round(780 + speed * 38 + 120 * Math.sin(t / 4.5));
+    const coolant = Math.round(87 + 3 * Math.sin(t / 60));
+    const voltage = +(14.0 + 0.2 * Math.sin(t / 9)).toFixed(1);
+    const throttle = Math.min(100, Math.max(12, Math.round(speed * 0.9 + 10)));
+    const load = Math.min(100, Math.max(15, Math.round(speed * 0.85 + 14)));
+    const odometer = +(48213 + (t / 3600) * 40).toFixed(2);
+    return {
+      t: now,
+      speed,
+      rpm,
+      load,
+      coolant,
+      throttle,
+      voltage,
+      fuelPct: 64,
+      odometer,
+      fuelType: 'Gas/CNG',
+      mil: this.injectFault,
+    };
   }
   async readFaults(): Promise<FaultSample[]> {
     const raw = await this.send('03 00');
