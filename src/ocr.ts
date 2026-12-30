@@ -1,3 +1,4 @@
+import { createWorker } from 'tesseract.js';
 import type { Fuel } from './db';
 
 export interface PumpOcrResult {
@@ -95,7 +96,6 @@ async function runTesseract(
   onProgress?: (pct: number) => void,
 ): Promise<string> {
   const prepped = await preprocessForOcr(dataUrl);
-  const { createWorker } = await import('tesseract.js');
   const worker = await createWorker('eng', undefined, {
     logger: (m) => {
       if (m.status === 'recognizing text' && typeof m.progress === 'number') {

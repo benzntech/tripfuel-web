@@ -55,7 +55,7 @@ async function queryPhoton(lat: number, lng: number, q: string): Promise<NearbyP
       if (!Array.isArray(coords) || coords.length < 2) continue;
       const pLng = Number(coords[0]), pLat = Number(coords[1]);
       const dist = haversineMeters(lat, lng, pLat, pLng);
-      if (dist > 8000) continue; // keep within 8 km
+      if (dist > 15000) continue; // keep within 15 km for highway/rural areas
       const isFuel = p.osm_value === 'fuel' || /petrol|cng|fuel|indianoil|hpcl|bpcl|shell|nayara|jio/i.test(p.name || '');
       if (!isFuel) continue;
       const addrParts = [p.street, p.district, p.city].filter(Boolean);
@@ -87,12 +87,15 @@ export async function fetchNearbyPumps(lat: number, lng: number): Promise<{
   let area: string | undefined;
   let status: 'ok' | 'empty' | 'error' = 'error';
 
-  const overPassQuery = `[out:json][timeout:6];(nwr["amenity"="fuel"](around:3000,${lat},${lng}););out center tags;`;
+  const overPassQuery = `[out:json][timeout:8];(nwr["amenity"="fuel"](around:5000,${lat},${lng}););out center tags;`;
 
   const pumpTask = (async () => {
     let els = await queryOverpass('https://overpass-api.de/api/interpreter', overPassQuery);
     if (els == null) {
       els = await queryOverpass('https://overpass.kumi.systems/api/interpreter', overPassQuery);
+    }
+    if (els == null) {
+      els = await queryOverpass('https://maps.mail.ru/osm/tools/overpass/api/interpreter', overPassQuery);
     }
     if (els != null) {
       for (const el of els) {
