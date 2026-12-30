@@ -6,6 +6,7 @@ import { SimObd } from '../obd';
 import { useObd } from '../obdContext';
 import { fmt1, fmtINR, kmPerUnitLabel } from '../fuel';
 import { IconCheck, IconRotate } from '../components/Icons';
+import { buildDiagnosticReport, clearLogs, getLogs, logEvent } from '../logger';
 
 type SubTab = 'live' | 'trips' | 'health' | 'car';
 
@@ -129,8 +130,49 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
       if (Array.isArray(data.trips)) await db.trips.bulkPut(data.trips);
       if (Array.isArray(data.reminders)) await db.reminders.bulkPut(data.reminders);
       setBackupMsg('Backup restored successfully.');
-    } catch {
+    } catch (e) {
+      logEvent('error', 'db-restore', 'Restore JSON failed', e);
       setBackupMsg('Invalid backup JSON file.');
+    }
+  };
+
+  const logs = getLogs();
+  const errCount = logs.filter(l => l.level === 'error').length;
+
+  const shareLogs = async () => {
+    const report = await buildDiagnosticReport();
+    const fileName = `tripfuel-logs-${new Date().toISOString().slice(0, 10)}.json`;
+    try {
+      const file = new File([report], fileName, { type: 'application/json' });
+      if (navigator.canShare?.({ files: [file] })) {
+        await navigator.share({ title: 'TripFuel DB & Error Logs', files: [file] });
+        setBackupMsg('Logs shared.');
+        return;
+      }
+      if (navigator.share) {
+        await navigator.share({ title: 'TripFuel DB & Error Logs', text: report });
+        setBackupMsg('Logs shared.');
+        return;
+      }
+    } catch { /* user cancelled or share unsupported, fall back to download */ }
+
+    const blob = new Blob([report], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    URL.revokeObjectURL(url);
+    setBackupMsg('Diagnostic log file downloaded.');
+  };
+
+  const copyLogs = async () => {
+    const report = await buildDiagnosticReport();
+    try {
+      await navigator.clipboard.writeText(report);
+      setBackupMsg('Diagnostic logs copied to clipboard.');
+    } catch {
+      setBackupMsg('Clipboard unavailable — use Share / Download Logs.');
     }
   };
 
@@ -567,6 +609,34 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
               Restore from JSON backup
             </button>
             {backupMsg && <p className="hint ok">{backupMsg}</p>}
+          </div>
+
+          <div className="detail-card">
+            <div className="cap-head">
+              <h3>DB &amp; error logs</h3>
+              <span className={`tag ${errCount > 0 ? 'warn' : 'ok'}`}>
+                {errCount > 0 ? `${errCount} error${errCount === 1 ? '' : 's'}` : `${logs.length} events · 0 errors`}
+              </span>
+            </div>
+            <p className="hint">Captures IndexedDB, OCR, and OBD errors locally for troubleshooting.</p>
+            <div className="cap-actions">
+              <button type="button" className="cap-btn primary" onClick={() => void shareLogs()}>
+                Share / Download
+              </button>
+              <button type="button" className="cap-btn" onClick={() => void copyLogs()}>
+                Copy JSON
+              </button>
+            </div>
+            {logs.length > 0 && (
+              <button
+                type="button"
+                className="ghost-sm danger"
+                style={{ marginTop: 8 }}
+                onClick={() => { clearLogs(); setBackupMsg('Logs cleared.'); }}
+              >
+                Clear logs
+              </button>
+            )}
           </div>
         </div>
       )}

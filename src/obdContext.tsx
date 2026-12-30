@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { db } from './db';
 import type { Fuel, FuelSwitchEvent } from './db';
 import { GattObd, SimObd, type FaultSample, type ObdSource, type Sample } from './obd';
+import { logEvent } from './logger';
 
 type Hist = {
   speed: number[];
@@ -229,7 +230,9 @@ export function ObdProvider({ children }: { children: ReactNode }) {
       const v = await g.readVin?.();
       if (v) setVin(v);
     } catch (e: any) {
-      setErr(e?.message || 'Bluetooth connection cancelled.');
+      const msg = e?.message || 'Bluetooth connection cancelled.';
+      logEvent('error', 'obd', msg, e);
+      setErr(msg);
     } finally {
       setBusy(false);
     }

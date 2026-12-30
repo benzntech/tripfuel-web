@@ -6,6 +6,7 @@ import { fmt1, fmtINR, kmPerUnitLabel, qtyLabel } from '../fuel';
 import { estimateFuelNeedlePct, prepareImageDataUrl, scanOdometerImage, scanPumpImage } from '../ocr';
 import { fetchNearbyPumps, haversineMeters, type NearbyPump } from '../geo';
 import { extractImageExif } from '../exif';
+import { logEvent } from '../logger';
 import { useObd } from '../obdContext';
 import {
   IconCamera, IconCheck, IconClose, IconFuel, IconPin, IconRotate, IconUpload,
@@ -192,7 +193,8 @@ export default function LogRefuel({
       } else {
         setPumpScan({ status: 'empty', pct: 100, note: 'Photo saved — enter numbers manually' });
       }
-    } catch {
+    } catch (e) {
+      logEvent('error', 'ocr-pump', 'Pump OCR failed', e);
       setPumpScan({ status: 'error', pct: 0, note: 'Photo saved — enter numbers manually' });
     }
   };
@@ -217,7 +219,8 @@ export default function LogRefuel({
       } else {
         setOdoScan({ status: 'empty', pct: 100, note: 'Photo saved — enter odometer manually' });
       }
-    } catch {
+    } catch (e) {
+      logEvent('error', 'ocr-odo', 'Odometer OCR failed', e);
       setOdoScan({ status: 'error', pct: 0, note: 'Photo saved — enter odometer manually' });
     }
   };
@@ -301,8 +304,13 @@ export default function LogRefuel({
       petrolLevelPct,
       createdAt: new Date(dateTime).toISOString(),
     };
-    await db.refuels.add(rec);
-    onSaved();
+    try {
+      await db.refuels.add(rec);
+      onSaved();
+    } catch (e) {
+      logEvent('error', 'db', 'Failed to save refuel', e);
+      setErr('Could not save to device DB — check storage or share DB logs.');
+    }
   };
 
   const goBack = () => {
