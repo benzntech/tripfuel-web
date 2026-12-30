@@ -185,14 +185,15 @@ export function parsePumpText(rawText: string): PumpOcrResult {
 
 export function parseOdoText(rawText: string, prevOdo?: number): OdoOcrResult {
   const cleaned = rawText.replace(/,/g, '');
-  // First check integers explicitly followed by "km" (e.g. "132218km" or "130804 km")
-  const kmMatches = Array.from(cleaned.matchAll(/(?<![.\d])(\d{4,7})\s*km\b/gi))
+  // Avoid regex lookbehind for older iOS Safari compatibility: ignore decimals like "379.5km"
+  const noDecimals = cleaned.replace(/\d+\.\d+/g, ' ');
+  const kmMatches = Array.from(noDecimals.matchAll(/\b(\d{4,7})\s*km\b/gi))
     .map(m => parseInt(m[1], 10))
     .filter(n => n >= 100 && n <= 999999);
 
   const candidates = kmMatches.length > 0
     ? kmMatches
-    : Array.from(cleaned.matchAll(/(?<![.\d])(\d{4,7})(?!\d)/g))
+    : Array.from(noDecimals.matchAll(/\b(\d{4,7})\b/g))
         .map(m => parseInt(m[1], 10))
         .filter(n => n >= 100 && n <= 999999);
 

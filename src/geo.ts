@@ -32,11 +32,17 @@ export async function fetchNearbyPumps(lat: number, lng: number): Promise<{
 
   const overPassQuery = `[out:json][timeout:6];(node["amenity"="fuel"](around:500,${lat},${lng});way["amenity"="fuel"](around:500,${lat},${lng}););out center tags;`;
 
+  const timeoutSig = (ms: number) => {
+    const c = new AbortController();
+    setTimeout(() => c.abort(), ms);
+    return c.signal;
+  };
+
   const overPassReq = fetch('https://overpass-api.de/api/interpreter', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: 'data=' + encodeURIComponent(overPassQuery),
-    signal: AbortSignal.timeout(6500),
+    signal: timeoutSig(6500),
   })
     .then(r => (r.ok ? r.json() : null))
     .then(json => {
@@ -68,7 +74,7 @@ export async function fetchNearbyPumps(lat: number, lng: number): Promise<{
 
   const nomReq = fetch(
     `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=16`,
-    { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5500) },
+    { headers: { Accept: 'application/json' }, signal: timeoutSig(5500) },
   )
     .then(r => (r.ok ? r.json() : null))
     .then(json => {
