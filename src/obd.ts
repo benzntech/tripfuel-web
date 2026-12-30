@@ -217,8 +217,11 @@ export class GattObd implements ObdSource {
   private buf = '';
   private pending: { timer: ReturnType<typeof setTimeout>; resolve: (s: string) => void } | null = null;
   private pollCount = 0;
+  private rxCount = 0;
+  private lastWriteErr = '';
   private enc = new TextEncoder();
   private onNotify = (e: Event) => {
+    this.rxCount++;
     const dv = new DataView((e as any).target.value);
     let s = '';
     for (let i = 0; i < dv.byteLength; i++) s += String.fromCharCode(dv.getUint8(i));
@@ -258,8 +261,13 @@ export class GattObd implements ObdSource {
       } else {
         await char.writeValueWithoutResponse(value);
       }
-    } catch {
-      if (char.properties.writeWithoutResponse) await char.writeValueWithoutResponse(value);
+    } catch (e: any) {
+      this.lastWriteErr = e?.message || String(e);
+      if (char.properties.writeWithoutResponse) {
+        try { await char.writeValueWithoutResponse(value); } catch (e2: any) {
+          this.lastWriteErr = e2?.message || String(e2);
+        }
+      }
     }
     const out = await new Promise<string>(res => {
       this.pending = {
@@ -276,18 +284,22 @@ export class GattObd implements ObdSource {
   }
 
   async start(): Promise<void> {
+    const subStatus: string[] = [];
     for (const nc of this.notifyChars) {
       try {
         await nc.startNotifications();
         nc.addEventListener('characteristicvaluechanged', this.onNotify);
-      } catch { /* ignore non-subscribable char */ }
+        subStatus.push(`${nc.uuid}:ok`);
+      } catch (e: any) {
+        subStatus.push(`${nc.uuid}:err(${e?.message || e})`);
+      }
     }
 
-    // Probe each writable characteristic with AT I (both with/without response) to find the active UART channel
+    // Probe each writable characteristic with AT Z / AT I (try WNR first on FFF2, then W)
     let probed = '';
     for (const wc of this.writeChars) {
-      for (const noResp of [false, true]) {
-        const rep = await this.rawOn(wc, 'AT I', 600, noResp);
+      for (const noResp of [true, false]) {
+        const rep = await this.rawOn(wc, 'AT I', 700, noResp);
         if (rep.trim().length > 0) {
           this.writeChar = wc;
           probed = `ok:${wc.uuid}(noResp=${noResp})->${rep.trim()}`;
@@ -305,8 +317,8 @@ export class GattObd implements ObdSource {
     logEvent(
       'info',
       'obd-init',
-      `probe=${probed || 'none'} | ATZ=${z.trim()} | 0100=${p00.trim()}`,
-      `E0=${e0.trim()} L0=${l0.trim()} SP0=${sp0.trim()}`,
+      `probe=${probed || 'none'} | rx=${this.rxCount} | ATZ=${z.trim()} | 0100=${p00.trim()}`,
+      `sub=[${subStatus.join(',')}] wErr=${this.lastWriteErr || 'none'} E0=${e0.trim()} L0=${l0.trim()} SP0=${sp0.trim()}`,
     );
   }
 

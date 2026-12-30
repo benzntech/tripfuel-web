@@ -204,7 +204,8 @@ export function ObdProvider({ children }: { children: ReactNode }) {
   const connectGattDevice = async (dev: any) => {
     const server = await dev.gatt.connect();
     const svcs: any[] = await server.getPrimaryServices();
-    const uartPrefixes = ['0000ffe0', '0000fff0', '000018f0', '6e400001', 'e7810a71'];
+    const uartPrefixes = ['ffe0', '0000ffe0', 'fff0', '0000fff0', '18f0', '000018f0', '6e400001', 'e7810a71'];
+    const isUart = (uuid: string) => uartPrefixes.some(p => uuid.toLowerCase().startsWith(p));
     const orderedSvcs = [...svcs].sort((a, b) => {
       const au = String(a.uuid).toLowerCase();
       const bu = String(b.uuid).toLowerCase();
@@ -213,13 +214,16 @@ export function ObdProvider({ children }: { children: ReactNode }) {
       return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
     });
 
-    const writeChars: any[] = [];
-    const notifyChars: any[] = [];
+    const uartWrites: any[] = [];
+    const uartNotifies: any[] = [];
+    const otherWrites: any[] = [];
+    const otherNotifies: any[] = [];
     const mapSummary: string[] = [];
 
     for (const s of orderedSvcs) {
       const chars: any[] = await s.getCharacteristics();
       const cDesc: string[] = [];
+      const uartSvc = isUart(String(s.uuid));
       for (const c of chars) {
         const p = c.properties;
         const flags = [
@@ -230,11 +234,14 @@ export function ObdProvider({ children }: { children: ReactNode }) {
           p.indicate ? 'I' : '',
         ].filter(Boolean).join('/');
         cDesc.push(`${c.uuid}(${flags})`);
-        if (p.write || p.writeWithoutResponse) writeChars.push(c);
-        if (p.notify || p.indicate) notifyChars.push(c);
+        if (p.write || p.writeWithoutResponse) (uartSvc ? uartWrites : otherWrites).push(c);
+        if (p.notify || p.indicate) (uartSvc ? uartNotifies : otherNotifies).push(c);
       }
       mapSummary.push(`${s.uuid}:[${cDesc.join(',')}]`);
     }
+
+    const writeChars = uartWrites.length > 0 ? uartWrites : otherWrites;
+    const notifyChars = uartNotifies.length > 0 ? uartNotifies : otherNotifies;
 
     if (writeChars.length === 0 || notifyChars.length === 0) {
       throw new Error('No writable + notifiable OBD characteristic found.');
