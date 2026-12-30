@@ -13,8 +13,8 @@ export default defineConfig({
         name: 'TripFuel — CNG & Petrol trip metre',
         short_name: 'TripFuel',
         description: 'Plan the trip, log the pump, know the cost. CNG + petrol, offline, data on your device.',
-        theme_color: '#0b1220',
-        background_color: '#0b1220',
+        theme_color: '#ffffff',
+        background_color: '#f4f6f9',
         display: 'standalone',
         start_url: '/',
         icons: [

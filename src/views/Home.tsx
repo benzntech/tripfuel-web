@@ -116,20 +116,20 @@ export default function Home({
         <svg viewBox="0 0 320 120" className="cum-svg" role="img" aria-label="Cumulative fuel spend chart">
           <defs>
             <linearGradient id="cumFill" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.32" />
-              <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.0" />
+              <stop offset="0%" stopColor="#2563eb" stopOpacity="0.22" />
+              <stop offset="100%" stopColor="#2563eb" stopOpacity="0.0" />
             </linearGradient>
           </defs>
           {/* subtle horizontal grid */}
           {[25, 60, 95].map(y => (
-            <line key={y} x1="0" y1={y} x2="320" y2={y} stroke="rgba(148,163,184,0.12)" strokeWidth="1" />
+            <line key={y} x1="0" y1={y} x2="320" y2={y} stroke="#e2e8f0" strokeWidth="1" />
           ))}
           {chart.prevPath && (
-            <path d={chart.prevPath} fill="none" stroke="rgba(148,163,184,0.4)" strokeWidth="1.8" strokeDasharray="4 4" />
+            <path d={chart.prevPath} fill="none" stroke="#cbd5e1" strokeWidth="1.8" strokeDasharray="4 4" />
           )}
           {chart.currArea && <path d={chart.currArea} fill="url(#cumFill)" />}
           {chart.currPath && (
-            <path d={chart.currPath} fill="none" stroke="#38bdf8" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+            <path d={chart.currPath} fill="none" stroke="#2563eb" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
           )}
         </svg>
         <div className="chart-legend">
