@@ -231,10 +231,12 @@ export default function Car({ vehicleId }: { vehicleId: number }) {
           <button type="button" className="chip" onClick={() => setRemTitle('PUC / Insurance')}>+ PUC / Ins</button>
         </div>
         <input value={remTitle} onChange={e => setRemTitle(e.target.value)} placeholder="Reminder (e.g. Spark plugs)" />
-        <div className="row2">
-          <input inputMode="numeric" value={remOdo} onChange={e => setRemOdo(e.target.value)} placeholder="Due km (optional)" />
+        <label>Due odometer (km, optional)
+          <input inputMode="numeric" value={remOdo} onChange={e => setRemOdo(e.target.value)} placeholder="e.g. 142000" />
+        </label>
+        <label>Due date (optional)
           <input type="date" value={remDate} onChange={e => setRemDate(e.target.value)} />
-        </div>
+        </label>
         <button type="button" className="cta" disabled={!remTitle.trim()} onClick={() => void addReminder()}>
           Add reminder
         </button>

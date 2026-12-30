@@ -92,8 +92,8 @@ export default function Home({
   const chart = buildCumulativeSeries(all, range, now);
 
   return (
-    <div className="screen home-screen">
-      {/* Top vehicle & fuel header */}
+    <div className="screen">
+      {/* Top vehicle & quick log button */}
       <div className="home-head">
         <div>
           <h1>{vehicle.plate || vehicle.name}</h1>
@@ -101,7 +101,7 @@ export default function Home({
             {vehicle.name} · {vehicle.fuels.map(f => f.toUpperCase()).join(' + ')}
           </p>
         </div>
-        <span className="fuel-pill">{primaryFuel === 'cng' ? 'CNG' : 'PETROL'}</span>
+        <button type="button" className="trip-btn" onClick={() => goLog()}>+ Log Fuel</button>
       </div>
 
       {/* Dual KPI Row (Spent + Average Mileage) */}
@@ -135,45 +135,46 @@ export default function Home({
         </div>
       </div>
 
-      {/* Cumulative Spend Chart */}
-      <div className="chart-card">
-        <svg viewBox="0 0 320 120" className="cum-svg" role="img" aria-label="Cumulative fuel spend chart">
-          <defs>
-            <linearGradient id="cumFill" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#2563eb" stopOpacity="0.22" />
-              <stop offset="100%" stopColor="#2563eb" stopOpacity="0.0" />
-            </linearGradient>
-          </defs>
-          {/* subtle horizontal grid */}
-          {[25, 60, 95].map(y => (
-            <line key={y} x1="0" y1={y} x2="320" y2={y} stroke="#e2e8f0" strokeWidth="1" />
-          ))}
-          {chart.prevPath && (
-            <path d={chart.prevPath} fill="none" stroke="#cbd5e1" strokeWidth="1.8" strokeDasharray="4 4" />
-          )}
-          {chart.currArea && <path d={chart.currArea} fill="url(#cumFill)" />}
-          {chart.currPath && (
-            <path d={chart.currPath} fill="none" stroke="#2563eb" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
-          )}
-        </svg>
-        <div className="chart-legend">
-          <span className="leg-item"><i className="leg-dot curr" /> Current</span>
-          <span className="leg-item"><i className="leg-dot prev" /> Previous</span>
-          <span className="leg-max">Peak {fmtINR(Math.round(chart.maxVal))}</span>
+      {/* Cumulative Spend Chart (shown once 2+ refuels exist) */}
+      {all.length >= 2 && (
+        <div className="chart-card">
+          <svg viewBox="0 0 320 120" className="cum-svg" role="img" aria-label="Cumulative fuel spend chart">
+            <defs>
+              <linearGradient id="cumFill" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#2563eb" stopOpacity="0.22" />
+                <stop offset="100%" stopColor="#2563eb" stopOpacity="0.0" />
+              </linearGradient>
+            </defs>
+            {[25, 60, 95].map(y => (
+              <line key={y} x1="0" y1={y} x2="320" y2={y} stroke="#e2e8f0" strokeWidth="1" />
+            ))}
+            {chart.prevPath && (
+              <path d={chart.prevPath} fill="none" stroke="#cbd5e1" strokeWidth="1.8" strokeDasharray="4 4" />
+            )}
+            {chart.currArea && <path d={chart.currArea} fill="url(#cumFill)" />}
+            {chart.currPath && (
+              <path d={chart.currPath} fill="none" stroke="#2563eb" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+            )}
+          </svg>
+          <div className="chart-legend">
+            <span className="leg-item"><i className="leg-dot curr" /> Current</span>
+            <span className="leg-item"><i className="leg-dot prev" /> Previous</span>
+            <span className="leg-max">Peak {fmtINR(Math.round(chart.maxVal))}</span>
+          </div>
+          <div className="range-pills">
+            {(['all', 'daily', 'weekly', 'monthly'] as Range[]).map(r => (
+              <button
+                key={r}
+                type="button"
+                className={range === r ? 'rpill on' : 'rpill'}
+                onClick={() => setRange(r)}
+              >
+                {r[0].toUpperCase() + r.slice(1)}
+              </button>
+            ))}
+          </div>
         </div>
-        <div className="range-pills">
-          {(['all', 'daily', 'weekly', 'monthly'] as Range[]).map(r => (
-            <button
-              key={r}
-              type="button"
-              className={range === r ? 'rpill on' : 'rpill'}
-              onClick={() => setRange(r)}
-            >
-              {r[0].toUpperCase() + r.slice(1)}
-            </button>
-          ))}
-        </div>
-      </div>
+      )}
 
       {/* Mileage Abnormality Alert */}
       {mileageAlert && (
@@ -306,11 +307,6 @@ export default function Home({
           </div>
         )}
       </div>
-
-      {/* Floating Add Expense Pill */}
-      <button type="button" className="fab-pill" onClick={() => goLog()}>
-        + Add Expense
-      </button>
 
       {/* Inspection Modal for Photo / GPS */}
       {inspecting && (
