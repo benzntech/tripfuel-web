@@ -494,6 +494,15 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
               <div className="drow"><span>Engine</span><b>{engine || '—'}</b></div>
               <div className="drow"><span>Odometer</span><b>{latestOdo ? `${Math.round(latestOdo)} km` : '—'}</b></div>
               <div className="drow">
+                <span>Petrol needle</span>
+                <b>
+                  {(() => {
+                    const lastNeedle = refuels.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).find(r => r.petrolLevelPct != null);
+                    return lastNeedle ? `${lastNeedle.petrolLevelPct}%` : '—';
+                  })()}
+                </b>
+              </div>
+              <div className="drow">
                 <span>Fuel tank</span>
                 <b>
                   {vehicle?.cngTankKg ? `${vehicle.cngTankKg} kg CNG` : ''}

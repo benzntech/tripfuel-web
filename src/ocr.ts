@@ -230,3 +230,56 @@ export async function scanOdometerImage(
   const rawText = await runTesseract(dataUrl, onProgress);
   return parseOdoText(rawText, prevOdo);
 }
+
+/**
+ * Best-effort estimate of an analog petrol fuel needle (0..100% from E to F)
+ * from the right-hand speedometer sub-dial on a dashboard photo.
+ */
+export function estimateFuelNeedlePct(dataUrl: string): Promise<number | undefined> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = img.width;
+      c.height = img.height;
+      const ctx = c.getContext('2d')!;
+      ctx.drawImage(img, 0, 0);
+      // Sample right-lower sub-dial region (x: 64%..82%, y: 58%..80%)
+      const rx = Math.round(c.width * 0.64);
+      const ry = Math.round(c.height * 0.58);
+      const rw = Math.max(20, Math.round(c.width * 0.18));
+      const rh = Math.max(20, Math.round(c.height * 0.22));
+      const d = ctx.getImageData(rx, ry, rw, rh).data;
+      const cx = rw * 0.5;
+      const cy = rh * 0.55;
+
+      let sumCos = 0, sumSin = 0, count = 0;
+      for (let y = 0; y < rh; y++) {
+        for (let x = 0; x < rw; x++) {
+          const i = (y * rw + x) * 4;
+          const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+          if (lum > 215) {
+            const dx = x - cx;
+            const dy = y - cy;
+            const dist = Math.hypot(dx, dy);
+            if (dist > rw * 0.12 && dist < rw * 0.45) {
+              const ang = Math.atan2(dy, dx);
+              sumCos += Math.cos(ang);
+              sumSin += Math.sin(ang);
+              count++;
+            }
+          }
+        }
+      }
+      if (count < 8) { resolve(undefined); return; }
+      // Map angle from bottom-left (E ~ 140 deg) clockwise through left/top to top-right (F ~ -40 deg)
+      let deg = (Math.atan2(sumSin, sumCos) * 180) / Math.PI;
+      if (deg < -90) deg += 360;
+      // Normalize: E = 150°, F = -30° -> span 180°
+      const pct = Math.round(Math.max(0, Math.min(100, ((150 - deg) / 180) * 100)));
+      resolve(pct);
+    };
+    img.onerror = () => resolve(undefined);
+    img.src = dataUrl;
+  });
+}

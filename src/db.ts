@@ -33,6 +33,7 @@ export interface Refuel {
   lng?: number;
   photo?: string;         // compressed base64 jpeg (pump meter / receipt)
   odoPhoto?: string;      // compressed base64 jpeg (odometer / auto meter)
+  petrolLevelPct?: number;// 0..100 analog petrol needle position
   paymentMethod?: PaymentMethod;
   cityPct?: number;       // 0..100
   passengers?: number;    // 1..5

@@ -3,7 +3,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db';
 import type { Fuel, PaymentMethod, Refuel } from '../db';
 import { fmt1, fmtINR, kmPerUnitLabel, qtyLabel } from '../fuel';
-import { prepareImageDataUrl, scanOdometerImage, scanPumpImage } from '../ocr';
+import { estimateFuelNeedlePct, prepareImageDataUrl, scanOdometerImage, scanPumpImage } from '../ocr';
 import { useObd } from '../obdContext';
 import {
   IconCamera, IconCheck, IconClose, IconFuel, IconPin, IconRotate, IconUpload,
@@ -50,6 +50,7 @@ export default function LogRefuel({
   const [qtyStr, setQtyStr] = useState('');
   const [step2Mode, setStep2Mode] = useState<Step2Mode>('price');
   const [odoStr, setOdoStr] = useState(() => (cur?.odometer ? String(Math.round(cur.odometer)) : ''));
+  const [petrolLevelPct, setPetrolLevelPct] = useState<number | undefined>(undefined);
   const [fillType, setFillType] = useState<'full' | 'partial'>('full');
 
   // Additional & Advanced details
@@ -179,12 +180,20 @@ export default function LogRefuel({
   const runOdoOcr = async (dataUrl: string) => {
     setOdoScan({ status: 'scanning', pct: 0, note: 'Reading odometer…' });
     try {
-      const res = await scanOdometerImage(dataUrl, lastOdoAny, pct =>
-        setOdoScan({ status: 'scanning', pct, note: `Reading odometer… ${pct}%` }),
-      );
+      const [res, needlePct] = await Promise.all([
+        scanOdometerImage(dataUrl, lastOdoAny, pct =>
+          setOdoScan({ status: 'scanning', pct, note: `Reading odometer… ${pct}%` }),
+        ),
+        estimateFuelNeedlePct(dataUrl),
+      ]);
+      if (needlePct != null && petrolLevelPct == null) setPetrolLevelPct(needlePct);
       if (res.odometer != null && !odoStr) {
         setOdoStr(String(res.odometer));
-        setOdoScan({ status: 'done', pct: 100, note: `Auto-filled ${res.odometer} km — verify` });
+        setOdoScan({
+          status: 'done',
+          pct: 100,
+          note: `Auto-filled ${res.odometer} km${needlePct != null ? ` · Petrol ~${needlePct}%` : ''} — verify`,
+        });
       } else {
         setOdoScan({ status: 'empty', pct: 100, note: 'Photo saved — enter odometer manually' });
       }
@@ -251,6 +260,7 @@ export default function LogRefuel({
       lng: loc?.lng,
       photo,
       odoPhoto,
+      petrolLevelPct,
       createdAt: new Date(dateTime).toISOString(),
     };
     await db.refuels.add(rec);
@@ -498,6 +508,40 @@ export default function LogRefuel({
               </div>
             )}
             <ScanStatus state={odoScan} />
+
+            {/* Petrol needle position (E -> F) */}
+            <div className="detail-card" style={{ width: '100%', textAlign: 'left' }}>
+              <div className="cap-head">
+                <span className="adv-lbl" style={{ margin: 0 }}>Petrol needle position</span>
+                <b>{petrolLevelPct != null ? `${petrolLevelPct}%` : 'Optional'}</b>
+              </div>
+              <div className="chips compact">
+                {[
+                  ['E (0%)', 0],
+                  ['1/4', 25],
+                  ['1/2', 50],
+                  ['3/4', 75],
+                  ['F (100%)', 100],
+                ].map(([lbl, val]) => (
+                  <button
+                    key={String(lbl)}
+                    type="button"
+                    className={petrolLevelPct === val ? 'chip on' : 'chip'}
+                    onClick={() => setPetrolLevelPct(val as number)}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={petrolLevelPct ?? 50}
+                onChange={e => setPetrolLevelPct(Number(e.target.value))}
+              />
+            </div>
           </div>
 
           <div className="wiz-foot">
