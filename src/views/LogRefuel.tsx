@@ -121,7 +121,7 @@ export default function LogRefuel({
       setPumpLookupBusy(false);
       setNearbyPumps(pumps);
       if (area) setGpsArea(area);
-      if (!station && !match?.station && pumps[0] && pumps[0].distanceM <= 250) {
+      if (!station && !match?.station && pumps[0]) {
         const label = pumps[0].address ? `${pumps[0].name} · ${pumps[0].address}` : pumps[0].name;
         setStation(label);
       }
@@ -351,7 +351,13 @@ export default function LogRefuel({
           <div className="wiz-center">
             <div className="wiz-ico-circle"><IconFuel size={22} /></div>
             <button type="button" className="pill-btn" onClick={() => setStationSheet(true)}>
-              {station ? station : '+ Add fuel station'}
+              {station
+                ? station
+                : (locLoading || pumpLookupBusy)
+                  ? 'Finding nearby pump…'
+                  : gpsArea
+                    ? `+ ${gpsArea}`
+                    : '+ Add fuel station'}
             </button>
 
             <div className="big-input-wrap">
