@@ -323,22 +323,66 @@ export default function LogRefuel({
               {paymentMethod} ▾
             </button>
 
-            {photo && (
-              <div className="wiz-thumb">
-                <img src={photo} alt="Receipt" />
-                <div className="cap-toolbar">
-                  <button type="button" className="ghost-sm" onClick={() => void rotatePump()}><IconRotate size={13} /> Rotate</button>
-                  <button type="button" className="ghost-sm danger" onClick={() => { setPhoto(undefined); setPumpScan(IDLE_SCAN); }}><IconClose size={13} /> Remove</button>
-                </div>
+            {/* Dual Photo Upload: Fuel Machine Reading + Odometer Reading */}
+            <div className="upload-pair">
+              <div className="up-card">
+                <span className="up-title">Fuel machine / receipt</span>
+                {!photo ? (
+                  <div className="up-btns">
+                    <button type="button" className="ghost-sm" onClick={() => pumpCamRef.current?.click()}>
+                      <IconCamera size={13} /> Camera
+                    </button>
+                    <button type="button" className="ghost-sm" onClick={() => pumpFileRef.current?.click()}>
+                      <IconUpload size={13} /> Upload
+                    </button>
+                  </div>
+                ) : (
+                  <div className="wiz-thumb">
+                    <img src={photo} alt="Fuel machine reading" />
+                    <div className="cap-toolbar">
+                      <button type="button" className="ghost-sm" onClick={() => void rotatePump()}><IconRotate size={12} /></button>
+                      <button type="button" className="ghost-sm danger" onClick={() => { setPhoto(undefined); setPumpScan(IDLE_SCAN); }}><IconClose size={12} /></button>
+                    </div>
+                  </div>
+                )}
+                <ScanStatus state={pumpScan} />
               </div>
-            )}
-            <ScanStatus state={pumpScan} />
+
+              <div className="up-card">
+                <span className="up-title">Odometer reading</span>
+                {!odoPhoto ? (
+                  <div className="up-btns">
+                    <button type="button" className="ghost-sm" onClick={() => odoCamRef.current?.click()}>
+                      <IconCamera size={13} /> Camera
+                    </button>
+                    <button type="button" className="ghost-sm" onClick={() => odoFileRef.current?.click()}>
+                      <IconUpload size={13} /> Upload
+                    </button>
+                  </div>
+                ) : (
+                  <div className="wiz-thumb">
+                    <img src={odoPhoto} alt="Odometer reading" />
+                    <div className="cap-toolbar">
+                      <button type="button" className="ghost-sm" onClick={() => void rotateOdo()}><IconRotate size={12} /></button>
+                      <button type="button" className="ghost-sm danger" onClick={() => { setOdoPhoto(undefined); setOdoScan(IDLE_SCAN); }}><IconClose size={12} /></button>
+                    </div>
+                  </div>
+                )}
+                <ScanStatus state={odoScan} />
+              </div>
+            </div>
           </div>
 
           <div className="wiz-foot">
-            <button type="button" className="cap-btn primary" onClick={() => setScanSheet('pump')}>
-              <IconCamera size={16} /> <span>Scan Receipt</span>
-            </button>
+            {resolvedTotal > 0 && resolvedPrice > 0 && resolvedQty > 0 && odoNow > 0 ? (
+              <button type="button" className="cap-btn primary" onClick={() => setStep(4)}>
+                Review &amp; Save →
+              </button>
+            ) : (
+              <button type="button" className="cap-btn primary" onClick={() => setScanSheet('pump')}>
+                <IconCamera size={16} /> <span>Scan Receipt</span>
+              </button>
+            )}
             <button
               type="button"
               className="cta-next"
