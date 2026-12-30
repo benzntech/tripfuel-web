@@ -7,11 +7,12 @@ import {
 export default function Fuel({ vehicleId }: { vehicleId: number }) {
   const vehicle = useLiveQuery(() => db.vehicles.where('id').equals(vehicleId).first(), [vehicleId]);
   const refuels = useLiveQuery(() => db.refuels.where('vehicleId').equals(vehicleId).toArray(), [vehicleId]);
+  const trips = useLiveQuery(() => db.trips.where('vehicleId').equals(vehicleId).toArray(), [vehicleId]) ?? [];
 
   if (!vehicle) return <div className="screen"><p>Loading…</p></div>;
   const all = refuels ?? [];
-  const cng = vehicle.fuels.includes('cng') ? consumptionFor('cng', all) : null;
-  const pet = vehicle.fuels.includes('petrol') ? consumptionFor('petrol', all) : null;
+  const cng = vehicle.fuels.includes('cng') ? consumptionFor('cng', all, trips) : null;
+  const pet = vehicle.fuels.includes('petrol') ? consumptionFor('petrol', all, trips) : null;
 
   return (
     <div className="screen">

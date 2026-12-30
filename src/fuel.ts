@@ -1,4 +1,4 @@
-import type { Refuel, Fuel } from './db';
+import type { Refuel, Fuel, Trip } from './db';
 
 // Typical figures, used only when measured samples are thin (spec §1, §3 F1).
 export const TYPICAL: Record<Fuel, number> = { cng: 18, petrol: 13 }; // km/kg, km/L
@@ -14,14 +14,50 @@ export interface Consumption {
   medianSpread: { lo: number; hi: number }; // p25..p75 for variance display
 }
 
-// Full-tank rule (spec §5): distance since the last FULL fill ÷ fuel added
-// at the next FULL fill. Partial fills never enter the calculation; they are
-// flagged "consumption not counted" by the caller.
-export function consumptionFor(fuel: Fuel, refuels: Refuel[]): Consumption {
+// Priority:
+// 1. OBD Empty-to-Empty cycles (CNG -> Petrol switch events)
+// 2. Full-tank / auto-cut intervals (median across intervals)
+// 3. Cumulative multi-fill average across 3+ partial fills (>100 km)
+// 4. Typical fallback (18 km/kg CNG, 13 km/L Petrol)
+export function consumptionFor(fuel: Fuel, refuels: Refuel[], trips: Trip[] = []): Consumption {
   const list = refuels
     .filter(r => r.fuel === fuel)
     .sort((a, b) => a.odometer - b.odometer || a.createdAt.localeCompare(b.createdAt));
 
+  // 1. OBD Empty-to-Empty for CNG (CNG -> Petrol conversion = tank empty)
+  if (fuel === 'cng' && trips.length > 0 && list.length > 0) {
+    const emptyOdos = trips
+      .flatMap(t => t.switches ?? [])
+      .filter(sw => sw.from === 'cng' && sw.to === 'petrol' && sw.odometer > 0)
+      .map(sw => sw.odometer)
+      .sort((a, b) => a - b);
+
+    const emptySamples: number[] = [];
+    for (let i = 1; i < emptyOdos.length; i++) {
+      const o0 = emptyOdos[i - 1], o1 = emptyOdos[i];
+      const km = o1 - o0;
+      if (km < 50) continue;
+      const kg = list
+        .filter(r => r.odometer > o0 && r.odometer <= o1)
+        .reduce((s, r) => s + r.qty, 0);
+      if (kg > 0) emptySamples.push(km / kg);
+    }
+    if (emptySamples.length >= 1) {
+      emptySamples.reverse();
+      const value = medianOf(emptySamples);
+      const last = list[list.length - 1];
+      return {
+        fuel, value, kind: 'measured',
+        basis: `${fmt1(value)} km/kg from ${emptySamples.length} OBD empty-to-empty CNG cycle${emptySamples.length > 1 ? 's' : ''}`,
+        samples: emptySamples,
+        lastUnitPrice: last?.unitPrice,
+        costPerKm: last?.unitPrice != null ? last.unitPrice / value : undefined,
+        medianSpread: spreadOf(emptySamples),
+      };
+    }
+  }
+
+  // 2. Full-tank / auto-cut intervals
   const full = list.filter(r => r.fillType === 'full');
   const samples: number[] = [];
   for (let i = 1; i < full.length; i++) {
@@ -34,7 +70,7 @@ export function consumptionFor(fuel: Fuel, refuels: Refuel[]): Consumption {
     const median = medianOf(samples);
     const value = median;
     const spread = spreadOf(samples);
-    const last = list[0];
+    const last = list[list.length - 1];
     return {
       fuel, value, kind: 'measured',
       basis: `${fmt1(value)} ${kmPerUnitLabel(fuel)} from your last ${Math.min(samples.length, 6)} full refuel${samples.length > 1 ? 's' : ''}`,
@@ -43,12 +79,31 @@ export function consumptionFor(fuel: Fuel, refuels: Refuel[]): Consumption {
       medianSpread: spread,
     };
   }
-  // Not enough full fills: if any partial data, fall back to typical, labelled.
-  const last = list[0];
+
+  // 3. Cumulative partial-fill estimate (3+ fills spanning >100 km)
+  if (list.length >= 3) {
+    const kmSpan = list[list.length - 1].odometer - list[0].odometer;
+    const qtySpan = list.slice(1).reduce((s, r) => s + r.qty, 0);
+    if (kmSpan > 100 && qtySpan > 0) {
+      const value = kmSpan / qtySpan;
+      const last = list[list.length - 1];
+      return {
+        fuel, value, kind: 'estimated',
+        basis: `~${fmt1(value)} ${kmPerUnitLabel(fuel)} cumulative across ${list.length} fills (${Math.round(kmSpan)} km)`,
+        samples: [value],
+        lastUnitPrice: last?.unitPrice,
+        costPerKm: last?.unitPrice != null ? last.unitPrice / value : undefined,
+        medianSpread: { lo: value, hi: value },
+      };
+    }
+  }
+
+  // 4. Fallback to typical
+  const last = list[list.length - 1];
   const typical = TYPICAL[fuel];
   return {
     fuel: fuel, value: typical, kind: 'estimated',
-    basis: `estimated typical ${fmt1(typical)} ${kmPerUnitLabel(fuel)} — log a few full refuels to measure yours`,
+    basis: `estimated typical ${fmt1(typical)} ${kmPerUnitLabel(fuel)} — log full or 3+ fills to measure yours`,
     samples, lastUnitPrice: last?.unitPrice,
     costPerKm: last?.unitPrice != null ? last.unitPrice / typical : undefined,
     medianSpread: { lo: typical, hi: typical },

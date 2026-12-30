@@ -16,6 +16,7 @@ export default function Home({
 }) {
   const vehicle = useLiveQuery(() => db.vehicles.where('id').equals(vehicleId).first(), [vehicleId]);
   const refuels = useLiveQuery(() => db.refuels.where('vehicleId').equals(vehicleId).toArray(), [vehicleId]);
+  const trips = useLiveQuery(() => db.trips.where('vehicleId').equals(vehicleId).toArray(), [vehicleId]) ?? [];
   const reminders = useLiveQuery(() => db.reminders.where('vehicleId').equals(vehicleId).toArray(), [vehicleId]) ?? [];
   const [range, setRange] = useState<Range>('monthly');
   const [inspecting, setInspecting] = useState<Refuel | null>(null);
@@ -58,8 +59,8 @@ export default function Home({
   const spentDelta = spentThisMonth - spentPrevMonth;
 
   const primaryFuel: Fuel = vehicle.fuels[0] ?? 'cng';
-  const cng = vehicle.fuels.includes('cng') ? consumptionFor('cng', all) : null;
-  const pet = vehicle.fuels.includes('petrol') ? consumptionFor('petrol', all) : null;
+  const cng = vehicle.fuels.includes('cng') ? consumptionFor('cng', all, trips) : null;
+  const pet = vehicle.fuels.includes('petrol') ? consumptionFor('petrol', all, trips) : null;
   const activeCons = primaryFuel === 'cng' ? (cng ?? pet) : (pet ?? cng);
 
   const sortedDesc = all.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt));
