@@ -130,18 +130,27 @@ export function parsePumpText(rawText: string): PumpOcrResult {
     if (re.test(text)) { station = name; break; }
   }
 
-  let qty = matchNum(text, /(?:qty|quantity|vol(?:ume)?|net\s*wt|weight)\s*[:=-]?\s*(\d{1,3}(?:\.\d{1,3})?)/i)
+  let qty = matchNum(text, /\bgas\s*[:=-]?\s*(\d{1,3}(?:\.\d{1,3})?)\s*kg\b/i)
+    ?? matchNum(text, /(?:qty|quantity|vol(?:ume)?|net\s*wt|weight)\s*(?:\([^)]*\))?\s*[:=-]?\s*(\d{1,3}(?:\.\d{1,3})?)/i)
     ?? matchNum(text, /(\d{1,3}\.\d{1,3})\s*(?:kg|kgs|l|ltr|ltrs|litre|litres)\b/i);
 
-  let unitPrice = matchNum(text, /(?:rate|price|unit\s*price)\s*[:=-]?\s*(?:rs\.?|inr|₹)?\s*(\d{2,3}(?:\.\d{1,2})?)/i);
+  // Parker CNG LCD prints "PRICE= 903.35RS." for TOTAL amount; real unit price is 40..200
+  const parkerTotal = matchNum(text, /\bprice\s*[:=-]?\s*(\d{2,5}(?:\.\d{1,2})?)\s*rs\b/i);
 
-  let total = matchNum(text, /(?:total|amount|amt|sale|net\s*amt|payable)\s*[:=-]?\s*(?:rs\.?|inr|₹)?\s*(\d{2,5}(?:\.\d{1,2})?)/i)
+  let unitPrice = matchNum(text, /(?:rate|unit\s*price)\s*(?:\([^)]*\))?\s*[:=-]?\s*(?:rs\.?|inr|₹)?\s*(\d{2,3}(?:\.\d{1,2})?)/i);
+  if (unitPrice == null) {
+    const p = matchNum(text, /\bprice\s*[:=-]?\s*(?:rs\.?|inr|₹)?\s*(\d{2,3}(?:\.\d{1,2})?)/i);
+    if (p != null && p >= 40 && p <= 200) unitPrice = p;
+  }
+
+  let total = parkerTotal
+    ?? matchNum(text, /(?:total|amount|amt|sale|net\s*amt|payable)\s*(?:\([^)]*\))?\s*[:=-]?\s*(?:rs\.?|inr|₹)?\s*(\d{2,5}(?:\.\d{1,2})?)/i)
     ?? matchNum(text, /(?:rs\.?|inr|₹)\s*(\d{2,5}\.\d{2})\b/i);
 
-  // Fallback: look for decimal numbers and find a triplet where qty * price ≈ total
+  // Fallback: look for decimal numbers (excluding density 700..850 and 888888) and find a triplet where qty * price ≈ total
   const nums = Array.from(text.matchAll(/\b(\d{1,5}\.\d{1,3})\b/g))
     .map(m => parseFloat(m[1]))
-    .filter(n => n > 0 && n < 50000);
+    .filter(n => n > 0 && n < 50000 && n !== 888888);
 
   if (qty == null || unitPrice == null || total == null) {
     for (let i = 0; i < nums.length; i++) {
@@ -176,9 +185,16 @@ export function parsePumpText(rawText: string): PumpOcrResult {
 
 export function parseOdoText(rawText: string, prevOdo?: number): OdoOcrResult {
   const cleaned = rawText.replace(/,/g, '');
-  const candidates = Array.from(cleaned.matchAll(/\b(\d{4,7})\b/g))
+  // First check integers explicitly followed by "km" (e.g. "132218km" or "130804 km")
+  const kmMatches = Array.from(cleaned.matchAll(/(?<![.\d])(\d{4,7})\s*km\b/gi))
     .map(m => parseInt(m[1], 10))
     .filter(n => n >= 100 && n <= 999999);
+
+  const candidates = kmMatches.length > 0
+    ? kmMatches
+    : Array.from(cleaned.matchAll(/(?<![.\d])(\d{4,7})(?!\d)/g))
+        .map(m => parseInt(m[1], 10))
+        .filter(n => n >= 100 && n <= 999999);
 
   let odometer: number | undefined;
   if (prevOdo && prevOdo > 0) {
