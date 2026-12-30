@@ -27,6 +27,7 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
 
   const [subTab, setSubTab] = useState<SubTab>('live');
   const [selectedTripId, setSelectedTripId] = useState<number | null>(null);
+  const [bleHint, setBleHint] = useState('');
 
   // Vehicle editable details & reminders
   const [editingCar, setEditingCar] = useState(false);
@@ -244,13 +245,19 @@ export default function Live({ vehicleId }: { vehicleId: number }) {
               <p className="sub">
                 Connect an ELM327 BLE adapter to auto-capture Petrol ↔ CNG conversions, live speed, RPM, coolant, and odometer km. Stays active while you switch tabs.
               </p>
-              {canBle ? (
-                <button className="cta" disabled={busy} onClick={() => void startBle()}>
-                  {busy ? 'Scanning…' : 'Connect ELM327 BLE scanner'}
-                </button>
-              ) : (
+              <button
+                className="cta"
+                disabled={busy}
+                onClick={() => {
+                  if (canBle) void startBle();
+                  else setBleHint('iPhone Safari blocks Web Bluetooth. Open this site in the free "Bluefy" or "ezble" app (App Store), or use Chrome on Android.');
+                }}
+              >
+                {busy ? 'Scanning…' : 'Connect ELM327 Bluetooth (BLE)'}
+              </button>
+              {!canBle && (
                 <p className="hint warn">
-                  Web Bluetooth requires Chrome/Edge on Android or Desktop. Use the simulated car below to preview.
+                  {bleHint || 'iPhone Safari does not support Web Bluetooth. Open this link in Bluefy or ezble on iPhone, or Chrome on Android, to pair your ELM327 BLE scanner.'}
                 </p>
               )}
               <button className="cta ghost" onClick={() => void startSim()}>
