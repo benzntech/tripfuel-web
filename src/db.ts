@@ -29,19 +29,34 @@ export interface Refuel {
   createdAt: string;      // ISO
 }
 
+export interface Trip {
+  id?: number;
+  vehicleId: number;
+  startOdo: number;
+  endOdo: number;
+  durationSec: number;
+  startedAt: string;
+  faults: number;      // fault codes seen during the trip
+  peakRpm?: number;
+  avgVoltage?: number;
+}
+
 interface AppDB extends Dexie {
   vehicles: Table<Vehicle, number>;
   refuels: Table<Refuel, number>;
+  trips: Table<Trip, number>;
 }
 
 class TripDB extends Dexie implements AppDB {
   vehicles!: Table<Vehicle, number>;
   refuels!: Table<Refuel, number>;
+  trips!: Table<Trip, number>;
   constructor() {
     super('trips');
     this.version(1).stores({
       vehicles: '++id, name, createdAt',
       refuels: '++id, vehicleId, fuel, createdAt, odometer',
+      trips: '++id, vehicleId, startedAt',
     });
   }
 }
