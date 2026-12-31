@@ -185,45 +185,57 @@ export function parsePumpText(rawText: string): PumpOcrResult {
     if (re.test(text)) { station = name; break; }
   }
 
-  let qty = matchNum(text, /\bgas\s*[:=-]?\s*(\d{1,3}(?:\.\d{1,3})?)\s*kg\b/i)
-    ?? matchNum(text, /(?:qty|quantity|vol(?:ume)?|net\s*wt|weight)\s*(?:\([^)]*\))?\s*[:=-]?\s*(\d{1,3}(?:\.\d{1,3})?)/i)
-    ?? matchNum(text, /(\d{1,3}\.\d{1,3})\s*(?:kg|kgs|l|ltr|ltrs|litre|litres)\b/i);
+  // Strip density values (700..860 kg/m3 or un-dotted 7000..8600) so they never masquerade as Amount
+  const noDensity = text.replace(/\b7\d{2}(?:\.\d)?\b|\b8[0-5]\d(?:\.\d)?\b|\b7\d{3}\b|\b8[0-5]\d{2}\b/g, ' ');
+
+  // 1. Prefer a mathematically consistent triplet (qty * price ≈ total) over noisy label regexes
+  const nums = Array.from(noDensity.matchAll(/\b(\d{1,5}(?:\.\d{1,3})?)\b/g))
+    .map(m => parseFloat(m[1]))
+    .filter(n => n > 0 && n < 20000 && n !== 888888);
+
+  let qty: number | undefined;
+  let unitPrice: number | undefined;
+  let total: number | undefined;
+
+  for (let i = 0; i < nums.length; i++) {
+    for (let j = 0; j < nums.length; j++) {
+      if (i === j) continue;
+      const a = nums[i], b = nums[j];
+      if (a < 0.5 || a > 120 || b < 40 || b > 200) continue; // a = qty (0.5..120), b = price (40..200 INR)
+      const prod = a * b;
+      const hit = nums.find((c, k) => k !== i && k !== j && c >= 50 && Math.abs(c - prod) <= Math.max(2, prod * 0.02));
+      if (hit !== undefined) {
+        qty = a;
+        unitPrice = b;
+        total = hit;
+        break;
+      }
+    }
+    if (qty != null) break;
+  }
+
+  // 2. Label-based fallback when fewer than 3 numbers were OCR'd
+  if (qty == null) {
+    const q = matchNum(noDensity, /\bgas\s*[:=-]?\s*(\d{1,3}(?:\.\d{1,3})?)\s*kg\b/i)
+      ?? matchNum(noDensity, /(?:qty|quantity|vol(?:ume)?|net\s*wt|weight)\s*(?:\([^)]*\))?\s*[:=-]?\s*(\d{1,3}(?:\.\d{1,3})?)/i)
+      ?? matchNum(noDensity, /(\d{1,3}\.\d{1,3})\s*(?:kg|kgs|l|ltr|ltrs|litre|litres)\b/i);
+    if (q != null && q >= 0.5 && q <= 120) qty = q;
+  }
 
   // Parker CNG LCD prints "PRICE= 903.35RS." for TOTAL amount; real unit price is 40..200
-  const parkerTotal = matchNum(text, /\bprice\s*[:=-]?\s*(\d{2,5}(?:\.\d{1,2})?)\s*rs\b/i);
+  const parkerTotal = matchNum(noDensity, /\bprice\s*[:=-]?\s*(\d{2,5}(?:\.\d{1,2})?)\s*rs\b/i);
 
-  let unitPrice = matchNum(text, /(?:rate|unit\s*price)\s*(?:\([^)]*\))?\s*[:=-]?\s*(?:rs\.?|inr|₹)?\s*(\d{2,3}(?:\.\d{1,2})?)/i);
   if (unitPrice == null) {
-    const p = matchNum(text, /\bprice\s*[:=-]?\s*(?:rs\.?|inr|₹)?\s*(\d{2,3}(?:\.\d{1,2})?)/i);
+    const p = matchNum(noDensity, /(?:rate|unit\s*price)\s*(?:\([^)]*\))?\s*[:=-]?\s*(?:rs\.?|inr|₹)?\s*(\d{2,3}(?:\.\d{1,2})?)/i)
+      ?? matchNum(noDensity, /\bprice\s*[:=-]?\s*(?:rs\.?|inr|₹)?\s*(\d{2,3}(?:\.\d{1,2})?)/i);
     if (p != null && p >= 40 && p <= 200) unitPrice = p;
   }
 
-  let total = parkerTotal
-    ?? matchNum(text, /(?:total|amount|amt|sale|net\s*amt|payable)\s*(?:\([^)]*\))?\s*[:=-]?\s*(?:rs\.?|inr|₹)?\s*(\d{2,5}(?:\.\d{1,2})?)/i)
-    ?? matchNum(text, /(?:rs\.?|inr|₹)\s*(\d{2,5}\.\d{2})\b/i);
-
-  // Fallback: look for decimal numbers (excluding density 700..850 and 888888) and find a triplet where qty * price ≈ total
-  const nums = Array.from(text.matchAll(/\b(\d{1,5}\.\d{1,3})\b/g))
-    .map(m => parseFloat(m[1]))
-    .filter(n => n > 0 && n < 50000 && n !== 888888);
-
-  if (qty == null || unitPrice == null || total == null) {
-    for (let i = 0; i < nums.length; i++) {
-      for (let j = 0; j < nums.length; j++) {
-        if (i === j) continue;
-        const a = nums[i], b = nums[j];
-        if (a > 120 || b < 40 || b > 200) continue; // a = qty (0.5..120), b = price (40..200 INR)
-        const prod = a * b;
-        const hit = nums.find((c, k) => k !== i && k !== j && Math.abs(c - prod) <= Math.max(2, prod * 0.02));
-        if (hit !== undefined) {
-          qty = qty ?? a;
-          unitPrice = unitPrice ?? b;
-          total = total ?? hit;
-          break;
-        }
-      }
-      if (qty != null && unitPrice != null) break;
-    }
+  if (total == null) {
+    const t = parkerTotal
+      ?? matchNum(noDensity, /(?:total|amount|amt|sale|net\s*amt|payable)\s*(?:\([^)]*\))?\s*[:=-]?\s*(?:rs\.?|inr|₹)?\s*(\d{2,5}(?:\.\d{1,2})?)/i)
+      ?? matchNum(noDensity, /(?:rs\.?|inr|₹)\s*(\d{2,5}\.\d{2})\b/i);
+    if (t != null && t >= 50 && t <= 20000) total = t;
   }
 
   // Derive missing field if two of three exist
