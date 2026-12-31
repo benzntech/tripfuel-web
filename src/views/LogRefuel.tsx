@@ -129,6 +129,9 @@ export default function LogRefuel({
 
   const sortedAll = (refuels ?? []).slice().sort((a, b) => b.odometer - a.odometer);
   const lastOdoAny = sortedAll[0]?.odometer;
+  const prevNeedle = (refuels ?? [])
+    .filter(r => r.petrolLevelPct != null)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
 
   const recentStations = Array.from(
     new Set(
@@ -568,7 +571,13 @@ export default function LogRefuel({
               <div>
                 <div className="cap-head">
                   <span className="adv-lbl" style={{ margin: 0 }}>Petrol needle position</span>
-                  <b>{petrolLevelPct != null ? `${petrolLevelPct}%` : 'Optional'}</b>
+                  <b>
+                    {petrolLevelPct != null
+                      ? `${petrolLevelPct}%`
+                      : prevNeedle?.petrolLevelPct != null
+                        ? `Last: ${prevNeedle.petrolLevelPct}%`
+                        : 'Optional'}
+                  </b>
                 </div>
                 <div className="chips compact">
                   {[['E', 0], ['1/4', 25], ['1/2', 50], ['3/4', 75], ['F', 100]].map(([lbl, val]) => (
@@ -582,6 +591,16 @@ export default function LogRefuel({
                     </button>
                   ))}
                 </div>
+                {fuel === 'cng' && petrolLevelPct != null && prevNeedle?.petrolLevelPct != null && (() => {
+                  const diff = petrolLevelPct - prevNeedle.petrolLevelPct;
+                  if (diff < 0) {
+                    return <p className="hint warn" style={{ marginTop: 4 }}>Petrol dropped {prevNeedle.petrolLevelPct}% → {petrolLevelPct}% ({diff}%) while on CNG.</p>;
+                  }
+                  if (diff === 0) {
+                    return <p className="hint ok" style={{ marginTop: 4 }}>✓ Petrol unchanged ({petrolLevelPct}%) since last fill.</p>;
+                  }
+                  return <p className="hint" style={{ marginTop: 4 }}>Petrol up {prevNeedle.petrolLevelPct}% → {petrolLevelPct}% (+{diff}%).</p>;
+                })()}
               </div>
 
               <div className="adv-block">

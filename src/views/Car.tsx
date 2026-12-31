@@ -39,7 +39,11 @@ export default function Car({ vehicleId }: { vehicleId: number }) {
     ...trips.map(t => t.endOdo),
     0,
   );
-  const lastNeedle = refuels.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).find(r => r.petrolLevelPct != null);
+  const needleLogs = refuels
+    .filter(r => r.petrolLevelPct != null)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const lastNeedle = needleLogs[0];
+  const prevNeedle = needleLogs[1];
 
   const saveCarDetails = async () => {
     if (!vehicle?.id) return;
@@ -178,7 +182,14 @@ export default function Car({ vehicleId }: { vehicleId: number }) {
           <div className="drow"><span>Model year</span><b>{modelYear || '—'}</b></div>
           <div className="drow"><span>Engine</span><b>{engine || '—'}</b></div>
           <div className="drow"><span>Odometer</span><b>{latestOdo ? `${Math.round(latestOdo)} km` : '—'}</b></div>
-          <div className="drow"><span>Petrol needle</span><b>{lastNeedle ? `${lastNeedle.petrolLevelPct}%` : '—'}</b></div>
+          <div className="drow">
+            <span>Petrol needle</span>
+            <b>
+              {lastNeedle
+                ? `${lastNeedle.petrolLevelPct}%${prevNeedle ? ` (was ${prevNeedle.petrolLevelPct}%)` : ''}`
+                : '—'}
+            </b>
+          </div>
           <div className="drow"><span>Emissions</span><b>{emissions || 'BS6 / EOBD'}</b></div>
         </div>
       )}
