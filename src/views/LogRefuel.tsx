@@ -268,29 +268,28 @@ export default function LogRefuel({
     void runOdoOcr(rotated);
   };
 
-  const validateStep1 = (): number | null => {
+  const validateStep1 = (): boolean => {
     setErr('');
     if (!(resolvedTotal > 0) || !(resolvedQty > 0) || !(resolvedPrice > 0)) {
       setErr('Enter any two of Total, Price, or Quantity.');
-      return null;
+      return false;
     }
-    const finalOdo = odoNow > 0 ? odoNow : (lastOdoAny ?? 0);
-    if (!(finalOdo > 0)) {
-      setErr('Please enter your odometer reading (km).');
-      return null;
-    }
-    return finalOdo;
+    return true;
   };
 
   const goStep2 = () => {
-    if (validateStep1() == null) return;
+    if (!validateStep1()) return;
     setStep(2);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const save = async () => {
-    const finalOdo = validateStep1();
-    if (finalOdo == null || saving) return;
+  const save = async (requireOdo = true) => {
+    if (!validateStep1() || saving) return;
+    const finalOdo = odoNow > 0 ? odoNow : (lastOdoAny ?? 0);
+    if (requireOdo && !(finalOdo > 0)) {
+      setErr('Please enter your odometer reading (km).');
+      return;
+    }
     setSaving(true);
     const rec: Refuel = {
       vehicleId,
@@ -340,7 +339,7 @@ export default function LogRefuel({
             ←
           </button>
         )}
-        <h2 style={{ margin: 0 }}>{step === 1 ? 'Log Fuel' : 'Station & Details'}</h2>
+        <h2 style={{ margin: 0 }}>{step === 1 ? 'Log Fuel' : 'Odometer & Station'}</h2>
         {vehicle?.plate && <span className="wiz-badge" style={{ marginLeft: 'auto' }}>{vehicle.plate}</span>}
       </div>
 
@@ -362,54 +361,31 @@ export default function LogRefuel({
             </div>
           )}
 
-          {/* Optional Photo Scan */}
-          <div className="photo-pair">
-            <div className="photo-tile">
-              {!photo ? (
-                <button type="button" className="photo-pick" onClick={() => pumpFileRef.current?.click()}>
-                  <IconCamera size={16} />
-                  <span>Pump / Receipt</span>
-                </button>
-              ) : (
-                <div className="scan-row-thumb" style={{ justifyContent: 'space-between', width: '100%' }}>
-                  <img src={photo} alt="Fuel machine" />
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <button type="button" className="ghost-sm" aria-label="Rotate pump photo" onClick={() => void rotatePump()}><IconRotate size={13} /></button>
-                    <button type="button" className="ghost-sm danger" aria-label="Remove pump photo" onClick={() => { setPhoto(undefined); setPumpScan(IDLE_SCAN); }}><IconClose size={13} /></button>
-                  </div>
+          {/* Step 1: Pump / Receipt Photo (while standing at dispenser) */}
+          <div className="photo-tile" style={{ margin: '14px 0' }}>
+            {!photo ? (
+              <button type="button" className="photo-pick" onClick={() => pumpFileRef.current?.click()}>
+                <IconCamera size={16} />
+                <span>Scan Pump / Receipt (optional)</span>
+              </button>
+            ) : (
+              <div className="scan-row-thumb" style={{ justifyContent: 'space-between', width: '100%' }}>
+                <img src={photo} alt="Fuel machine" />
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button type="button" className="ghost-sm" aria-label="Rotate pump photo" onClick={() => void rotatePump()}><IconRotate size={13} /></button>
+                  <button type="button" className="ghost-sm danger" aria-label="Remove pump photo" onClick={() => { setPhoto(undefined); setPumpScan(IDLE_SCAN); }}><IconClose size={13} /></button>
                 </div>
-              )}
-              <ScanStatus state={pumpScan} />
-            </div>
-
-            <div className="photo-tile">
-              {!odoPhoto ? (
-                <button type="button" className="photo-pick" onClick={() => odoFileRef.current?.click()}>
-                  <IconCamera size={16} />
-                  <span>Odometer</span>
-                </button>
-              ) : (
-                <div className="scan-row-thumb" style={{ justifyContent: 'space-between', width: '100%' }}>
-                  <img src={odoPhoto} alt="Odometer" />
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <button type="button" className="ghost-sm" aria-label="Rotate odometer photo" onClick={() => void rotateOdo()}><IconRotate size={13} /></button>
-                    <button type="button" className="ghost-sm danger" aria-label="Remove odometer photo" onClick={() => { setOdoPhoto(undefined); setOdoScan(IDLE_SCAN); }}><IconClose size={13} /></button>
-                  </div>
-                </div>
-              )}
-              <ScanStatus state={odoScan} />
-            </div>
+              </div>
+            )}
+            <ScanStatus state={pumpScan} />
           </div>
           {exifNote && <p className="hint ok">{exifNote}</p>}
 
-          {/* Core Numbers Card */}
+          {/* Fill Amount Card (3 pump numbers only — odometer comes on Step 2 after paying) */}
           <div className="detail-card log-card">
             <div className="log-card-head">
-              <h3>Fill &amp; Odometer</h3>
-              <div className="pill-toggle" role="group" aria-label="Fill type">
-                <button type="button" className={fillType === 'full' ? 'on' : ''} onClick={() => setFillType('full')}>Full</button>
-                <button type="button" className={fillType === 'partial' ? 'on' : ''} onClick={() => setFillType('partial')}>Partial</button>
-              </div>
+              <h3>Fill amount</h3>
+              <span className="adv-sub" style={{ marginTop: 0 }}>Enter any 2</span>
             </div>
 
             <div className="row2 log-grid">
@@ -431,8 +407,8 @@ export default function LogRefuel({
               </label>
             </div>
 
-            <div className="row2 log-grid" style={{ marginTop: 14 }}>
-              <label>Quantity ({unit})
+            <div style={{ marginTop: 14 }}>
+              <label style={{ margin: 0 }}>Quantity ({unit})
                 <input
                   inputMode="decimal"
                   placeholder={resolvedQty ? fmt1(resolvedQty) : (fuel === 'cng' ? '8.90' : '10.0')}
@@ -440,27 +416,11 @@ export default function LogRefuel({
                   onChange={e => setQtyStr(e.target.value)}
                 />
               </label>
-              <label>Odometer (km)
-                <input
-                  inputMode="numeric"
-                  placeholder={lastOdoAny ? `Last ${lastOdoAny}` : 'e.g. 132218'}
-                  value={odoStr}
-                  onChange={e => setOdoStr(e.target.value)}
-                />
-              </label>
             </div>
 
-            {(odoTooLow || (prevFull && preview != null) || (resolvedTotal > 0 && resolvedQty > 0)) && (
+            {resolvedTotal > 0 && resolvedQty > 0 && (
               <div className="log-summary">
-                {odoTooLow && (
-                  <p className="hint warn">Lower than your last reading ({lastOdoAny} km) — double-check.</p>
-                )}
-                {prevFull && preview != null && (
-                  <p className="hint ok">✓ {fmt1(previewKm)} km since last full fill → {fmt1(preview)} {kmPerUnitLabel(fuel)}</p>
-                )}
-                {resolvedTotal > 0 && resolvedQty > 0 && (
-                  <p className="hint">Computed: <b>{fmtINR(resolvedTotal)}</b> · {fmt1(resolvedQty)} {unit} @ ₹{fmt1(resolvedPrice)}</p>
-                )}
+                <p className="hint">Computed: <b>{fmtINR(resolvedTotal)}</b> · {fmt1(resolvedQty)} {unit} @ ₹{fmt1(resolvedPrice)}</p>
               </div>
             )}
           </div>
@@ -469,10 +429,10 @@ export default function LogRefuel({
 
           <div className="step-actions">
             <button type="button" className="cta" style={{ marginTop: 0 }} onClick={goStep2}>
-              Next: Station &amp; Details →
+              Next: Odometer &amp; Details →
             </button>
-            <button type="button" className="text-link-btn" onClick={() => void save()} disabled={saving}>
-              {saving ? 'Saving…' : 'Quick save without station'}
+            <button type="button" className="text-link-btn" onClick={() => void save(false)} disabled={saving}>
+              {saving ? 'Saving…' : 'Quick save (add km later)'}
             </button>
           </div>
         </>
@@ -480,8 +440,57 @@ export default function LogRefuel({
         <>
           {/* Step 2 Summary Pill */}
           <div className="sum-pill-bar">
-            <span>{fuel === 'cng' ? 'CNG' : 'Petrol'} · {fillType === 'full' ? 'Full' : 'Partial'}</span>
+            <span>{fuel === 'cng' ? 'CNG' : 'Petrol'}</span>
             <b>{fmtINR(resolvedTotal)} · {fmt1(resolvedQty)} {unit}</b>
+          </div>
+
+          {/* Step 2: Odometer (back in the car after paying) */}
+          <div className="detail-card log-card">
+            <div className="log-card-head">
+              <h3>Odometer</h3>
+              <div className="pill-toggle" role="group" aria-label="Fill type">
+                <button type="button" className={fillType === 'full' ? 'on' : ''} onClick={() => setFillType('full')}>Full</button>
+                <button type="button" className={fillType === 'partial' ? 'on' : ''} onClick={() => setFillType('partial')}>Partial</button>
+              </div>
+            </div>
+
+            <div className="photo-tile" style={{ marginBottom: 14 }}>
+              {!odoPhoto ? (
+                <button type="button" className="photo-pick" onClick={() => odoFileRef.current?.click()}>
+                  <IconCamera size={16} />
+                  <span>Scan Odometer Photo (optional)</span>
+                </button>
+              ) : (
+                <div className="scan-row-thumb" style={{ justifyContent: 'space-between', width: '100%' }}>
+                  <img src={odoPhoto} alt="Odometer" />
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button type="button" className="ghost-sm" aria-label="Rotate odometer photo" onClick={() => void rotateOdo()}><IconRotate size={13} /></button>
+                    <button type="button" className="ghost-sm danger" aria-label="Remove odometer photo" onClick={() => { setOdoPhoto(undefined); setOdoScan(IDLE_SCAN); }}><IconClose size={13} /></button>
+                  </div>
+                </div>
+              )}
+              <ScanStatus state={odoScan} />
+            </div>
+
+            <label style={{ margin: 0 }}>Odometer (km)
+              <input
+                inputMode="numeric"
+                placeholder={lastOdoAny ? `Last ${lastOdoAny}` : 'e.g. 132218'}
+                value={odoStr}
+                onChange={e => setOdoStr(e.target.value)}
+              />
+            </label>
+
+            {(odoTooLow || (prevFull && preview != null)) && (
+              <div className="log-summary">
+                {odoTooLow && (
+                  <p className="hint warn">Lower than your last reading ({lastOdoAny} km) — double-check.</p>
+                )}
+                {prevFull && preview != null && (
+                  <p className="hint ok">✓ {fmt1(previewKm)} km since last full fill → {fmt1(preview)} {kmPerUnitLabel(fuel)}</p>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Station & Location */}
