@@ -2,25 +2,7 @@ import { createWorker } from 'tesseract.js';
 import type { Fuel } from './db';
 import { logEvent } from './logger';
 
-export const OCR_SPACE_KEY_STORAGE = 'tripfuel_ocrspace_key';
-
-export function getOcrSpaceKey(): string {
-  try {
-    return localStorage.getItem(OCR_SPACE_KEY_STORAGE)?.trim() || '';
-  } catch {
-    return '';
-  }
-}
-
-export function setOcrSpaceKey(key: string): void {
-  try {
-    const clean = key.trim();
-    if (clean) localStorage.setItem(OCR_SPACE_KEY_STORAGE, clean);
-    else localStorage.removeItem(OCR_SPACE_KEY_STORAGE);
-  } catch {
-    /* ignore storage restrictions */
-  }
-}
+const GLOBAL_OCR_SPACE_KEY = (import.meta.env.VITE_OCRSPACE_KEY as string | undefined)?.trim() || 'helloworld';
 
 export interface PumpOcrResult {
   qty?: number;
@@ -114,7 +96,7 @@ function preprocessForOcr(dataUrl: string): Promise<string> {
 
 async function runOcrSpace(dataUrl: string): Promise<string | null> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
-  const apiKey = getOcrSpaceKey() || 'helloworld';
+  const apiKey = GLOBAL_OCR_SPACE_KEY;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 12000);
   try {

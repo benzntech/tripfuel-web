@@ -3,7 +3,6 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db';
 import { useObd } from '../obdContext';
 import { buildDiagnosticReport, clearLogs, getLogs, logEvent } from '../logger';
-import { getOcrSpaceKey, setOcrSpaceKey } from '../ocr';
 import { IconRotate } from '../components/Icons';
 
 export default function Car({ vehicleId }: { vehicleId: number }) {
@@ -22,7 +21,6 @@ export default function Car({ vehicleId }: { vehicleId: number }) {
   const [remTitle, setRemTitle] = useState('');
   const [remOdo, setRemOdo] = useState('');
   const [remDate, setRemDate] = useState('');
-  const [ocrKey, setOcrKey] = useState(() => getOcrSpaceKey());
   const [msg, setMsg] = useState('');
   const restoreRef = useRef<HTMLInputElement>(null);
 
@@ -242,32 +240,6 @@ export default function Car({ vehicleId }: { vehicleId: number }) {
         <button type="button" className="cta" disabled={!remTitle.trim()} onClick={() => void addReminder()}>
           Add reminder
         </button>
-      </div>
-
-      <div className="detail-card">
-        <h3>Photo OCR (OCR.space Engine 2)</h3>
-        <p className="hint" style={{ marginTop: 0 }}>
-          Free 25,000 scans/month for pump &amp; odometer photos. Leave blank to use the shared demo key, or paste your own free key from{' '}
-          <a href="https://ocr.space/ocrapi/freekey" target="_blank" rel="noreferrer" className="inline-link">ocr.space/ocrapi/freekey</a>.
-        </p>
-        <div className="row2" style={{ gridTemplateColumns: '1fr auto', alignItems: 'end' }}>
-          <label style={{ margin: 0 }}>API Key (stored on device)
-            <input
-              type="password"
-              value={ocrKey}
-              onChange={e => setOcrKey(e.target.value)}
-              placeholder="Optional free key"
-            />
-          </label>
-          <button
-            type="button"
-            className="ghost-sm"
-            style={{ minHeight: 46, padding: '0 14px' }}
-            onClick={() => { setOcrSpaceKey(ocrKey); setMsg('OCR.space key saved on device.'); }}
-          >
-            Save
-          </button>
-        </div>
       </div>
 
       <div className="detail-card">
