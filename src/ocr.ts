@@ -34,10 +34,10 @@ const STATIONS: [RegExp, string][] = [
   [/\bgail\b/i, 'GAIL'],
 ];
 
-/** Downscale and optionally rotate an image File/DataURL to a compact JPEG data URL. */
+/** Downscale, sharpen, and optionally rotate an image File/DataURL to a compact JPEG data URL. */
 export function prepareImageDataUrl(
   src: File | string,
-  maxDim = 1000,
+  maxDim = 1280,
   rotationDeg = 0,
 ): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -57,8 +57,36 @@ export function prepareImageDataUrl(
       ctx.translate(c.width / 2, c.height / 2);
       ctx.rotate((rot * Math.PI) / 180);
       ctx.drawImage(img, -w / 2, -h / 2, w, h);
+
+      // Light 3x3 sharpen pass to keep LCD/odometer edges crisp after resize
+      try {
+        const cw = c.width, ch = c.height;
+        const orig = ctx.getImageData(0, 0, cw, ch);
+        const out = ctx.createImageData(cw, ch);
+        const s = orig.data, d = out.data;
+        for (let y = 0; y < ch; y++) {
+          for (let x = 0; x < cw; x++) {
+            const idx = (y * cw + x) * 4;
+            if (y === 0 || y === ch - 1 || x === 0 || x === cw - 1) {
+              d[idx] = s[idx]; d[idx + 1] = s[idx + 1]; d[idx + 2] = s[idx + 2]; d[idx + 3] = 255;
+              continue;
+            }
+            const up = idx - cw * 4, dn = idx + cw * 4, lf = idx - 4, rt = idx + 4;
+            for (let chn = 0; chn < 3; chn++) {
+              const v = 5 * s[idx + chn] - s[up + chn] - s[dn + chn] - s[lf + chn] - s[rt + chn];
+              // Blend 35% sharpened + 65% original so noise isn't amplified
+              d[idx + chn] = Math.max(0, Math.min(255, Math.round(s[idx + chn] * 0.65 + v * 0.35)));
+            }
+            d[idx + 3] = 255;
+          }
+        }
+        ctx.putImageData(out, 0, 0);
+      } catch {
+        /* ignore canvas readback errors */
+      }
+
       if (isFile) URL.revokeObjectURL(url);
-      resolve(c.toDataURL('image/jpeg', 0.78));
+      resolve(c.toDataURL('image/jpeg', 0.84));
     };
     img.onerror = (e) => {
       if (isFile) URL.revokeObjectURL(url);

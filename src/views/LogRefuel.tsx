@@ -11,6 +11,7 @@ import { useObd } from '../obdContext';
 import {
   IconCamera, IconCheck, IconClose, IconPin, IconRotate,
 } from '../components/Icons';
+import CameraCapture from '../components/CameraCapture';
 
 const PAYMENTS: PaymentMethod[] = ['UPI', 'Cash', 'Credit Card', 'Debit Card', 'Online Payment'];
 
@@ -76,6 +77,7 @@ export default function LogRefuel({
   const [odoPhoto, setOdoPhoto] = useState<string | undefined>(undefined);
   const [pumpScan, setPumpScan] = useState<ScanState>(IDLE_SCAN);
   const [odoScan, setOdoScan] = useState<ScanState>(IDLE_SCAN);
+  const [camTarget, setCamTarget] = useState<'pump' | 'odo' | null>(null);
   const [err, setErr] = useState('');
 
   const pumpFileRef = useRef<HTMLInputElement>(null);
@@ -248,7 +250,7 @@ export default function LogRefuel({
   const handlePumpFile = async (f: File | null) => {
     if (!f) return;
     void applyFileExif(f);
-    const dataUrl = await prepareImageDataUrl(f, 1000, 0);
+    const dataUrl = await prepareImageDataUrl(f, 1280, 0);
     setPhoto(dataUrl);
     void runPumpOcr(dataUrl);
   };
@@ -256,9 +258,29 @@ export default function LogRefuel({
   const handleOdoFile = async (f: File | null) => {
     if (!f) return;
     void applyFileExif(f);
-    const dataUrl = await prepareImageDataUrl(f, 1000, 0);
+    const dataUrl = await prepareImageDataUrl(f, 1280, 0);
     setOdoPhoto(dataUrl);
     void runOdoOcr(dataUrl);
+  };
+
+  const handleCameraShot = async (target: 'pump' | 'odo', rawDataUrl: string) => {
+    setCamTarget(null);
+    const dataUrl = await prepareImageDataUrl(rawDataUrl, 1280, 0);
+    if (target === 'pump') {
+      setPhoto(dataUrl);
+      void runPumpOcr(dataUrl);
+    } else {
+      setOdoPhoto(dataUrl);
+      void runOdoOcr(dataUrl);
+    }
+  };
+
+  const openPhotoPicker = (target: 'pump' | 'odo') => {
+    if (typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getUserMedia === 'function') {
+      setCamTarget(target);
+    } else {
+      (target === 'pump' ? pumpFileRef : odoFileRef).current?.click();
+    }
   };
 
   const rotatePump = async () => {
@@ -334,6 +356,15 @@ export default function LogRefuel({
       <input ref={odoFileRef} type="file" accept="image/*" className="hidden-input"
         onChange={e => void handleOdoFile(e.target.files?.[0] ?? null)} />
 
+      {camTarget && (
+        <CameraCapture
+          title={camTarget === 'pump' ? 'Scan Pump / Receipt' : 'Scan Odometer'}
+          onCapture={url => void handleCameraShot(camTarget, url)}
+          onPickGallery={() => (camTarget === 'pump' ? pumpFileRef : odoFileRef).current?.click()}
+          onClose={() => setCamTarget(null)}
+        />
+      )}
+
       {/* Clean Header + 2-Step Progress */}
       <div className="wiz-head" style={{ marginBottom: 10 }}>
         {(step === 2 || onCancel) && (
@@ -371,7 +402,7 @@ export default function LogRefuel({
           {/* Step 1: Pump / Receipt Photo (while standing at dispenser) */}
           <div className="photo-tile" style={{ margin: '14px 0' }}>
             {!photo ? (
-              <button type="button" className="photo-pick" onClick={() => pumpFileRef.current?.click()}>
+              <button type="button" className="photo-pick" onClick={() => openPhotoPicker('pump')}>
                 <IconCamera size={16} />
                 <span>Scan Pump / Receipt (optional)</span>
               </button>
@@ -463,7 +494,7 @@ export default function LogRefuel({
 
             <div className="photo-tile" style={{ marginBottom: 14 }}>
               {!odoPhoto ? (
-                <button type="button" className="photo-pick" onClick={() => odoFileRef.current?.click()}>
+                <button type="button" className="photo-pick" onClick={() => openPhotoPicker('odo')}>
                   <IconCamera size={16} />
                   <span>Scan Odometer Photo (optional)</span>
                 </button>
