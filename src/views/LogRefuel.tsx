@@ -547,16 +547,14 @@ export default function LogRefuel({
           <div className="detail-card log-card">
             <h3 style={{ margin: '0 0 12px' }}>Optional details</h3>
             <div className="adv-body" style={{ marginTop: 0 }}>
-              <div className="row2 log-grid">
-                <label>Date &amp; Time
-                  <input type="datetime-local" value={dateTime} onChange={e => setDateTime(e.target.value)} />
-                </label>
-                <label>Payment
-                  <select value={paymentMethod} onChange={e => setPaymentMethod(e.target.value as PaymentMethod)}>
-                    {PAYMENTS.map(m => <option key={m} value={m}>{m}</option>)}
-                  </select>
-                </label>
-              </div>
+              <label style={{ margin: 0 }}>Date &amp; Time
+                <input type="datetime-local" value={dateTime} onChange={e => setDateTime(e.target.value)} />
+              </label>
+              <label style={{ margin: 0 }}>Payment
+                <select value={paymentMethod} onChange={e => setPaymentMethod(e.target.value as PaymentMethod)}>
+                  {PAYMENTS.map(m => <option key={m} value={m}>{m}</option>)}
+                </select>
+              </label>
 
               <div>
                 <div className="cap-head">
