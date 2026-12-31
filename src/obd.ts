@@ -140,12 +140,31 @@ export function explainDtc(code: string): string {
 }
 
 // ---------- low-level helpers ----------
+function normalizeHexLine(line: string): string[] {
+  const cleaned = line
+    .replace(/^[0-9A-Fa-f]+:\s*/, '') // strip ISO-TP multi-frame prefixes like "0:" "1:"
+    .trim();
+  if (!cleaned) return [];
+  const parts = cleaned.split(/\s+/);
+  // Handle unspaced hex strings (e.g. "4100BE3FB811" when AT S0 is active)
+  if (parts.length === 1 && /^[0-9A-Fa-f]{4,}$/.test(parts[0]) && parts[0].length % 2 === 0) {
+    return parts[0].match(/.{2}/g) ?? [];
+  }
+  return parts;
+}
+
 function parseResponse(raw: string, modeByte: string): string[] | null {
   const target = modeByte.toUpperCase().padStart(2, '0');
-  const lines = raw.split(/\s{2,}|\n/g).map(s => s.replace(/^>?\s*/, '').trim()).filter(Boolean);
+  const lines = raw
+    .replace(/>/g, '\n')
+    .split(/\r?\n|\r/g)
+    .map(s => s.trim())
+    .filter(Boolean);
   for (const ln of lines) {
-    const bytes = ln.split(/\s+/);
-    if (bytes[0] === target) return bytes.slice(1).filter(Boolean);
+    const bytes = normalizeHexLine(ln);
+    if (bytes[0]?.toUpperCase() === target) {
+      return bytes.slice(1).filter(Boolean).map(b => b.toUpperCase());
+    }
   }
   return null;
 }
@@ -155,7 +174,7 @@ function u32(b: string[]) {
 }
 
 // Standard OBD-II Mode 01 PIDs (queried individually for maximum ECU/ELM327 compatibility)
-const PIDS_ALL = '01 01 04 05 0C 0D 11 2F 51';
+const PIDS_ALL = '0101 0104 0105 010C 010D 0111 012F 0151';
 
 function decodePid51(code: number): { label: string; active: Fuel } | null {
   if (code === 0x06 || code === 0x0B || code === 0x0C) return { label: 'CNG (OBD 01 51)', active: 'cng' };
@@ -165,15 +184,61 @@ function decodePid51(code: number): { label: string; active: Fuel } | null {
 }
 
 function parseSinglePid(raw: string, pidHex: string): number[] | null {
-  const clean = raw.replace(/[\r\n>]/g, ' ').trim();
-  const lines = clean.split(/(?=41\s)/g);
+  const targetPid = pidHex.toUpperCase();
+  const lines = raw
+    .replace(/>/g, '\n')
+    .split(/\r?\n|\r/g)
+    .map(s => s.trim())
+    .filter(Boolean);
   for (const ln of lines) {
-    const tokens = ln.trim().split(/\s+/);
-    if (tokens[0]?.toUpperCase() === '41' && tokens[1]?.toUpperCase() === pidHex.toUpperCase()) {
-      return tokens.slice(2).map(h => parseInt(h, 16)).filter(n => !Number.isNaN(n));
+    const tokens = normalizeHexLine(ln).map(t => t.toUpperCase());
+    for (let i = 0; i + 1 < tokens.length; i++) {
+      if (tokens[i] === '41' && tokens[i + 1] === targetPid) {
+        return tokens
+          .slice(i + 2)
+          .filter(h => /^[0-9A-F]{2}$/.test(h))
+          .map(h => parseInt(h, 16));
+      }
     }
   }
   return null;
+}
+
+function decodeDtcBytes(hexBytes: string[]): string[] {
+  const clean = hexBytes.filter(b => /^[0-9A-F]{2}$/.test(b));
+  // On CAN (ISO 15765-4), byte 0 after 43 is the DTC count (leaving an even number of DTC bytes).
+  const startIdx = clean.length % 2 === 1 ? 1 : 0;
+  const prefixes = ['P', 'C', 'B', 'U'] as const;
+  const codes: string[] = [];
+  for (let i = startIdx; i + 1 < clean.length; i += 2) {
+    const b0 = parseInt(clean[i], 16);
+    const b1 = parseInt(clean[i + 1], 16);
+    if (b0 === 0 && b1 === 0) continue; // padding
+    const p = prefixes[(b0 >> 6) & 0x03];
+    const d1 = (b0 >> 4) & 0x03;
+    const d2 = (b0 & 0x0f).toString(16).toUpperCase();
+    const rest = b1.toString(16).toUpperCase().padStart(2, '0');
+    codes.push(`${p}${d1}${d2}${rest}`);
+  }
+  return codes;
+}
+
+function notificationToBytes(val: unknown): Uint8Array | null {
+  if (!val) return null;
+  if (val instanceof DataView) {
+    return new Uint8Array(val.buffer, val.byteOffset, val.byteLength);
+  }
+  if (ArrayBuffer.isView(val)) {
+    return new Uint8Array(val.buffer, val.byteOffset, val.byteLength);
+  }
+  if (val instanceof ArrayBuffer) {
+    return new Uint8Array(val);
+  }
+  return null;
+}
+
+function cleanLog(s: string): string {
+  return s.replace(/[\r\n>]/g, ' ').replace(/\s+/g, ' ').trim() || 'empty';
 }
 
 // ---------- GATT (Web Bluetooth) ELM327 ----------
@@ -214,25 +279,48 @@ export class GattObd implements ObdSource {
   private writeChar: any;
   private writeChars: any[];
   private notifyChars: any[];
+  private preferNoResp = false;
   private buf = '';
   private pending: { timer: ReturnType<typeof setTimeout>; resolve: (s: string) => void } | null = null;
+  private queue: Promise<void> = Promise.resolve();
   private pollCount = 0;
+  private txCount = 0;
   private rxCount = 0;
+  private rxBytes = 0;
+  private rxErrCount = 0;
   private lastWriteErr = '';
+  private lastMil = false;
+  private lastOdoKm = 0;
   private enc = new TextEncoder();
   private onNotify = (e: Event) => {
     this.rxCount++;
-    const dv = new DataView((e as any).target.value);
-    let s = '';
-    for (let i = 0; i < dv.byteLength; i++) s += String.fromCharCode(dv.getUint8(i));
-    this.buf += s;
-    if (this.pending && this.buf.includes('>')) {
-      clearTimeout(this.pending.timer);
-      const out = this.buf;
-      this.buf = '';
-      const resolve = this.pending.resolve;
-      this.pending = null;
-      resolve(out);
+    try {
+      const rawVal = (e as any).target?.value;
+      const bytes = notificationToBytes(rawVal);
+      if (!bytes) {
+        this.rxErrCount++;
+        if (this.rxErrCount <= 3) {
+          logEvent('warn', 'obd-rx', `Unexpected notification value type: ${typeof rawVal}`);
+        }
+        return;
+      }
+      this.rxBytes += bytes.byteLength;
+      let s = '';
+      for (let i = 0; i < bytes.byteLength; i++) s += String.fromCharCode(bytes[i]);
+      this.buf += s;
+      if (this.pending && this.buf.includes('>')) {
+        clearTimeout(this.pending.timer);
+        const out = this.buf;
+        this.buf = '';
+        const resolve = this.pending.resolve;
+        this.pending = null;
+        resolve(out);
+      }
+    } catch (err) {
+      this.rxErrCount++;
+      if (this.rxErrCount <= 3) {
+        logEvent('error', 'obd-rx', 'Failed to decode BLE notification', err);
+      }
     }
   };
 
@@ -244,43 +332,79 @@ export class GattObd implements ObdSource {
     this.label = label;
   }
 
-  private async rawOn(char: any, cmd: string, timeoutMs = 700, preferNoResp = false): Promise<string> {
+  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(fn, fn);
+    this.queue = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  private async rawOnUnlocked(char: any, cmd: string, timeoutMs = 800, preferNoResp = false): Promise<string> {
+    const cleanCmd = cmd.replace(/\s+/g, '');
     this.buf = '';
     if (this.pending) {
       clearTimeout(this.pending.timer);
-      this.pending.resolve(this.buf);
+      this.pending.resolve('');
       this.pending = null;
     }
-    const text = cmd + '\r';
+    const text = cleanCmd + '\r';
     const value = this.enc.encode(text);
-    try {
-      if (preferNoResp && char.properties.writeWithoutResponse) {
+    this.txCount++;
+
+    let wrote = false;
+    const writeWithMode = async (noResp: boolean) => {
+      if (noResp && char.properties.writeWithoutResponse) {
         await char.writeValueWithoutResponse(value);
-      } else if (char.properties.write) {
-        await char.writeValue(value);
-      } else {
-        await char.writeValueWithoutResponse(value);
+        return true;
       }
+      if (!noResp && char.properties.write) {
+        await char.writeValue(value);
+        return true;
+      }
+      return false;
+    };
+
+    try {
+      wrote = await writeWithMode(preferNoResp);
+      if (!wrote) wrote = await writeWithMode(!preferNoResp);
     } catch (e: any) {
       this.lastWriteErr = e?.message || String(e);
-      if (char.properties.writeWithoutResponse) {
-        try { await char.writeValueWithoutResponse(value); } catch (e2: any) {
-          this.lastWriteErr = e2?.message || String(e2);
-        }
+      try {
+        wrote = await writeWithMode(!preferNoResp);
+      } catch (e2: any) {
+        this.lastWriteErr = e2?.message || String(e2);
       }
     }
+    if (!wrote) return '';
+
+    let timedOut = false;
     const out = await new Promise<string>(res => {
       this.pending = {
-        timer: setTimeout(() => { const b = this.buf; this.buf = ''; this.pending = null; res(b); }, timeoutMs),
+        timer: setTimeout(() => {
+          timedOut = true;
+          const b = this.buf;
+          this.buf = '';
+          this.pending = null;
+          res(b);
+        }, timeoutMs),
         resolve: res,
       };
     });
     this.pending = null;
+
+    if (timedOut) {
+      // Brief settle so any late trailing bytes from a slow command don't trip the next prompt
+      await new Promise(r => setTimeout(r, 40));
+      this.buf = '';
+    }
     return out;
   }
 
-  private async raw(cmd: string, timeoutMs = 700): Promise<string> {
-    return this.rawOn(this.writeChar, cmd, timeoutMs);
+  private rawOn(char: any, cmd: string, timeoutMs = 800, preferNoResp = false): Promise<string> {
+    return this.enqueue(() => this.rawOnUnlocked(char, cmd, timeoutMs, preferNoResp));
+  }
+
+  private raw(cmd: string, timeoutMs = 800): Promise<string> {
+    return this.enqueue(() => this.rawOnUnlocked(this.writeChar, cmd, timeoutMs, this.preferNoResp));
   }
 
   async start(): Promise<void> {
@@ -295,45 +419,49 @@ export class GattObd implements ObdSource {
       }
     }
 
-    // Probe each writable characteristic with AT Z / AT I (try WNR first on FFF2, then W)
+    // Probe each writable characteristic with ATI (try WNR first, then W) and keep the winning mode
     let probed = '';
     for (const wc of this.writeChars) {
       for (const noResp of [true, false]) {
-        const rep = await this.rawOn(wc, 'AT I', 700, noResp);
+        if (noResp && !wc.properties.writeWithoutResponse) continue;
+        if (!noResp && !wc.properties.write) continue;
+        const rep = await this.rawOn(wc, 'ATI', 800, noResp);
         if (rep.trim().length > 0) {
           this.writeChar = wc;
-          probed = `ok:${wc.uuid}(noResp=${noResp})->${rep.trim()}`;
+          this.preferNoResp = noResp;
+          probed = `ok:${wc.uuid}(noResp=${noResp})->${cleanLog(rep)}`;
           break;
         }
       }
       if (probed) break;
     }
 
-    const z = await this.raw('AT Z', 1200);
-    const e0 = await this.raw('AT E0', 500);
-    const l0 = await this.raw('AT L0', 500);
-    const sp0 = await this.raw('AT SP 0', 500);
-    const p00 = await this.raw('01 00', 1200); // wake & lock protocol
+    const z = await this.raw('ATZ', 2500);
+    const e0 = await this.raw('ATE0', 600);
+    const l0 = await this.raw('ATL0', 600);
+    const s1 = await this.raw('ATS1', 600);
+    const sp0 = await this.raw('ATSP0', 600);
+    const p00 = await this.raw('0100', 4500); // wake & auto-search protocol
     logEvent(
       'info',
       'obd-init',
-      `probe=${probed || 'none'} | rx=${this.rxCount} | ATZ=${z.trim()} | 0100=${p00.trim()}`,
-      `sub=[${subStatus.join(',')}] wErr=${this.lastWriteErr || 'none'} E0=${e0.trim()} L0=${l0.trim()} SP0=${sp0.trim()}`,
+      `probe=${probed || 'none'} | tx=${this.txCount} rx=${this.rxCount}(${this.rxBytes}B) | ATZ=${cleanLog(z)} | 0100=${cleanLog(p00)}`,
+      `sub=[${subStatus.join(',')}] wChar=${this.writeChar?.uuid} noResp=${this.preferNoResp} wErr=${this.lastWriteErr || 'none'} rxErr=${this.rxErrCount} E0=${cleanLog(e0)} L0=${cleanLog(l0)} S1=${cleanLog(s1)} SP0=${cleanLog(sp0)}`,
     );
   }
 
   async readAll(): Promise<Sample> {
-    // Query individual standard PIDs so all ECUs (including Maruti XL6) & ELM327 clones respond reliably
-    const [rRpm, rSpd, rCool, rLoad, rThr, rFuel, rVolt, rOdo] = [
-      await this.raw('01 0C', 450),
-      await this.raw('01 0D', 450),
-      await this.raw('01 05', 450),
-      await this.raw('01 04', 450),
-      await this.raw('01 11', 450),
-      await this.raw('01 51', 450),
-      await this.raw('AT RV', 450),
-      await this.raw('01 A6', 450), // standard OBD-II odometer (km * 0.1)
-    ];
+    // Query individual standard PIDs (serialized via mutex) for maximum ECU/ELM327 clone compatibility
+    const rRpm = await this.raw('010C', 500);
+    const rSpd = await this.raw('010D', 500);
+    const rCool = await this.raw('0105', 500);
+    const rLoad = await this.raw('0104', 500);
+    const rThr = await this.raw('0111', 500);
+    const rFuel = await this.raw('0151', 500);
+    const rVolt = await this.raw('ATRV', 500);
+    // Query odometer (01A6) on first poll and every 5th poll to keep live refresh snappy
+    const queryOdo = this.pollCount % 5 === 0;
+    const rOdo = queryOdo ? await this.raw('01A6', 500) : '';
 
     const rpmB = parseSinglePid(rRpm, '0C');
     const spdB = parseSinglePid(rSpd, '0D');
@@ -341,7 +469,7 @@ export class GattObd implements ObdSource {
     const loadB = parseSinglePid(rLoad, '04');
     const thrB = parseSinglePid(rThr, '11');
     const fuelB = parseSinglePid(rFuel, '51');
-    const odoB = parseSinglePid(rOdo, 'A6');
+    const odoB = queryOdo ? parseSinglePid(rOdo, 'A6') : null;
 
     const rpm = rpmB && rpmB.length >= 2 ? Math.round(((rpmB[0] << 8) | rpmB[1]) / 4) : 0;
     const speed = spdB && spdB.length >= 1 ? spdB[0] : 0;
@@ -352,21 +480,20 @@ export class GattObd implements ObdSource {
     const vMatch = rVolt.match(/(\d{1,2}\.\d)/);
     const voltage = vMatch ? parseFloat(vMatch[1]) : 0;
 
-    const odoKm = odoB && odoB.length >= 4
-      ? (((odoB[0] << 24) | (odoB[1] << 16) | (odoB[2] << 8) | odoB[3]) >>> 0) * 0.1
-      : 0;
+    if (odoB && odoB.length >= 4) {
+      this.lastOdoKm = (((odoB[0] << 24) | (odoB[1] << 16) | (odoB[2] << 8) | odoB[3]) >>> 0) * 0.1;
+    }
 
     const p51 = fuelB && fuelB.length >= 1 ? decodePid51(fuelB[0]) : null;
     const activeFuel: Fuel = p51?.active ?? 'petrol';
 
-    // Log raw OBD replies on first poll and every 10th poll for diagnostics
-    if (this.pollCount % 10 === 0) {
-      const c = (s: string) => s.replace(/[\r\n>]/g, ' ').replace(/\s+/g, ' ').trim() || 'empty';
+    // Log raw OBD replies on first 3 polls and every 10th poll for diagnostics
+    if (this.pollCount < 3 || this.pollCount % 10 === 0) {
       logEvent(
         'info',
         'obd-data',
-        `rpm=${rpm} spd=${speed} cool=${coolant} V=${voltage} fuel=${activeFuel}`,
-        `0C:[${c(rRpm)}] 0D:[${c(rSpd)}] 05:[${c(rCool)}] 51:[${c(rFuel)}] RV:[${c(rVolt)}] A6:[${c(rOdo)}]`,
+        `#${this.pollCount} tx=${this.txCount} rx=${this.rxCount}(${this.rxBytes}B) rpm=${rpm} spd=${speed} cool=${coolant} V=${voltage} fuel=${activeFuel}`,
+        `0C:[${cleanLog(rRpm)}] 0D:[${cleanLog(rSpd)}] 05:[${cleanLog(rCool)}] 51:[${cleanLog(rFuel)}] RV:[${cleanLog(rVolt)}] A6:[${queryOdo ? cleanLog(rOdo) : 'skip'}] wErr=${this.lastWriteErr || 'none'} rxErr=${this.rxErrCount}`,
       );
     }
     this.pollCount++;
@@ -380,56 +507,77 @@ export class GattObd implements ObdSource {
       throttle,
       voltage,
       fuelPct: 0,
-      odometer: Math.round(odoKm),
+      odometer: Math.round(this.lastOdoKm),
       fuelType: p51?.label ?? (fuelB ? `OBD Fuel 0x${fuelB[0].toString(16)}` : 'Standard OBD-II'),
       activeFuel,
-      mil: false,
+      mil: this.lastMil,
     };
   }
 
   async readFaults(): Promise<FaultSample[]> {
-    const raw03 = await this.raw('03 00');
-    const raw01 = await this.raw('01 01');
+    const raw03 = await this.raw('03', 1500);
+    const raw01 = await this.raw('0101', 1000);
     const codes: string[] = [];
+
     const b03 = parseResponse(raw03, '43');
-    if (b03 && b03.length >= 2) {
-      const n = parseInt(b03[0], 16);
-      for (let i = 1; i + 1 < b03.length && i / 2 < n; i += 2) {
-        codes.push('P' + b03[i] + b03[i + 1]);
-      }
+    if (b03) codes.push(...decodeDtcBytes(b03));
+
+    // Mode 01 PID 01 byte A bit 7 is MIL (check-engine light), NOT fault codes
+    const p01 = parseSinglePid(raw01, '01');
+    if (p01 && p01.length >= 1) {
+      this.lastMil = (p01[0] & 0x80) !== 0;
     }
-    const b01 = parseResponse(raw01, '41');
-    if (b01 && b01.length >= 2) {
-      for (let i = 1; i + 1 < b01.length; i += 2) codes.push('P' + b01[i] + b01[i + 1]);
-    }
+
+    logEvent('info', 'obd-dtc', `mil=${this.lastMil} codes=${codes.join(',') || 'none'}`, `03:[${cleanLog(raw03)}] 0101:[${cleanLog(raw01)}]`);
     return [...new Set(codes)].map(code => ({ code, text: explainDtc(code) }));
   }
 
   async clearFaults(): Promise<void> {
-    await this.raw('04 01');
+    const rep = await this.raw('04', 1500);
+    this.lastMil = false;
+    logEvent('info', 'obd-dtc', `Cleared faults`, `04:[${cleanLog(rep)}]`);
   }
 
   async readVin(): Promise<string | undefined> {
-    const raw = await this.raw('09 02');
-    const bytes = parseResponse(raw, '49');
-    if (!bytes || bytes.length < 18) return undefined;
-    const chars = bytes.slice(1, 18).map(b => String.fromCharCode(parseInt(b, 16))).join('');
-    return /^[A-HJ-NPR-Z0-9]{17}$/.test(chars) ? chars : undefined;
+    const raw = await this.raw('0902', 2000);
+    const lines = raw
+      .replace(/>/g, '\n')
+      .split(/\r?\n|\r/g)
+      .map(s => s.trim())
+      .filter(Boolean);
+    const collected: string[] = [];
+    for (const ln of lines) {
+      const toks = normalizeHexLine(ln).map(t => t.toUpperCase());
+      if (toks[0] === '49' && toks[1] === '02') {
+        collected.push(...toks.slice(3)); // skip 49 02 01
+      } else if (collected.length > 0 && toks.every(t => /^[0-9A-F]{2}$/.test(t))) {
+        collected.push(...toks);
+      }
+    }
+    const chars = collected
+      .filter(b => /^[0-9A-F]{2}$/.test(b))
+      .map(b => parseInt(b, 16))
+      .filter(n => n >= 0x20 && n <= 0x7e)
+      .map(n => String.fromCharCode(n))
+      .join('');
+    const match = chars.match(/[A-HJ-NPR-Z0-9]{17}/);
+    logEvent('info', 'obd-vin', match ? `VIN=${match[0]}` : 'VIN unavailable', `0902:[${cleanLog(raw)}]`);
+    return match ? match[0] : undefined;
   }
 
   async validate(): Promise<ObdValidation> {
-    const clean = (s: string) => s.replace(/[\r\n>]/g, ' ').replace(/\s+/g, ' ').trim();
-    const idRaw = clean(await this.raw('AT I'));
-    const rvRaw = clean(await this.raw('AT RV'));
-    const dpnRaw = clean(await this.raw('AT DPN'));
-    const pidRaw = clean(await this.raw('01 00'));
+    const idRaw = cleanLog(await this.raw('ATI', 1000));
+    const rvRaw = cleanLog(await this.raw('ATRV', 800));
+    const dpnRaw = cleanLog(await this.raw('ATDPN', 800));
+    const pidResp = await this.raw('0100', 3500);
+    const pidRaw = cleanLog(pidResp);
 
-    const adapterOk = /elm|stn|obd|vgate|vlink|konnwei/i.test(idRaw) || idRaw.length >= 3;
+    const adapterOk = idRaw !== 'empty' && (/elm|stn|obd|vgate|vlink|konnwei/i.test(idRaw) || idRaw.length >= 3);
     const vMatch = rvRaw.match(/(\d{1,2}\.\d)\s*V?/i);
     const pinVoltage = vMatch ? `${vMatch[1]} V` : undefined;
-    const protocol = dpnRaw && !/error|\?/i.test(dpnRaw) ? dpnRaw.replace(/^A/, '') : 'Auto';
+    const protocol = dpnRaw !== 'empty' && !/error|\?/i.test(dpnRaw) ? dpnRaw.replace(/^A/, '') : 'Auto';
 
-    const p00 = parseResponse(pidRaw, '41');
+    const p00 = parseResponse(pidResp, '41');
     const ecuResponding = Boolean(p00 && p00.length >= 5 && !/no data|unable|error/i.test(pidRaw));
     const supportedPids: string[] = [];
     if (p00 && p00.length >= 5) {
@@ -442,16 +590,16 @@ export class GattObd implements ObdSource {
     }
 
     const message = !adapterOk
-      ? 'Device did not reply to AT I — verify this is an ELM327 BLE adapter.'
+      ? 'Device did not reply to ATI — verify this is an ELM327 BLE adapter.'
       : !ecuResponding
-        ? 'Adapter OK, but car ECU did not reply to 01 00 — turn ignition ON.'
+        ? 'Adapter OK, but car ECU did not reply to 0100 — turn ignition ON.'
         : `Adapter & ECU verified (${supportedPids.length || 'standard'} PIDs active).`;
 
     logEvent('info', 'obd-validate', message, `ATI=${idRaw} RV=${rvRaw} DPN=${dpnRaw} 0100=${pidRaw}`);
 
     return {
       adapterOk,
-      adapterId: idRaw || this.label,
+      adapterId: idRaw !== 'empty' ? idRaw : this.label,
       pinVoltage,
       protocol,
       ecuResponding,
@@ -461,6 +609,11 @@ export class GattObd implements ObdSource {
   }
 
   close(): void {
+    if (this.pending) {
+      clearTimeout(this.pending.timer);
+      this.pending.resolve('');
+      this.pending = null;
+    }
     try {
       for (const nc of this.notifyChars) {
         nc?.removeEventListener('characteristicvaluechanged', this.onNotify);

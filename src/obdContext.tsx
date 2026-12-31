@@ -122,12 +122,14 @@ export function ObdProvider({ children }: { children: ReactNode }) {
     if (!source) return;
     let alive = true;
     let inFlight = false;
+    let pollErrs = 0;
     const tick = async () => {
       if (inFlight) return;
       inFlight = true;
       try {
         const s = await source.readAll();
         if (!alive) return;
+        pollErrs = 0;
         setCur(s);
 
         // Persist latest OBD fuel & odometer for LogRefuel auto-capture
@@ -190,7 +192,12 @@ export function ObdProvider({ children }: { children: ReactNode }) {
             switches: newSwitch ? [...r.switches, newSwitch] : r.switches,
           };
         });
-      } catch { /* single dropped poll */ }
+      } catch (e) {
+        pollErrs++;
+        if (pollErrs <= 3 || pollErrs % 10 === 0) {
+          logEvent('warn', 'obd-poll', `Poll error #${pollErrs}`, e);
+        }
+      }
       finally { inFlight = false; }
     };
     void tick();
@@ -202,6 +209,12 @@ export function ObdProvider({ children }: { children: ReactNode }) {
   }, [source]);
 
   const connectGattDevice = async (dev: any) => {
+    // Clean up any previous GATT listener instance (e.g. on auto-reconnect)
+    if (sourceRef.current) {
+      try { sourceRef.current.close?.(); } catch { /* ignore */ }
+      sourceRef.current = null;
+    }
+
     const server = await dev.gatt.connect();
     const svcs: any[] = await server.getPrimaryServices();
     const uartPrefixes = ['ffe0', '0000ffe0', 'fff0', '0000fff0', '18f0', '000018f0', '6e400001', 'e7810a71'];
@@ -251,11 +264,12 @@ export function ObdProvider({ children }: { children: ReactNode }) {
     await g.start();
     prevFuelRef.current = null;
     setSwitches([]);
-    setSource(g);
+    // Run initial diagnostics before starting the polling loop to avoid contention
     setFaults(await g.readFaults());
     setValidation(await g.validate());
     const v = await g.readVin?.();
     if (v) setVin(v);
+    setSource(g);
   };
 
   const startBle = async () => {
