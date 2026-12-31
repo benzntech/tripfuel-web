@@ -2,6 +2,19 @@ import type { Refuel, Fuel, Trip } from './db';
 
 // Typical figures, used only when measured samples are thin (spec §1, §3 F1).
 export const TYPICAL: Record<Fuel, number> = { cng: 18, petrol: 13 }; // km/kg, km/L
+export const PETROL_TANK_LITERS = 45;
+
+/** Estimate km driven on petrol when the petrol needle dropped between two CNG fills. */
+export function petrolKmFromNeedleDrop(
+  prevPct: number | undefined,
+  curPct: number | undefined,
+  totalKm: number,
+  petrolKmPerL = TYPICAL.petrol,
+): number {
+  if (prevPct == null || curPct == null || curPct >= prevPct || totalKm <= 0) return 0;
+  const liters = ((prevPct - curPct) / 100) * PETROL_TANK_LITERS;
+  return Math.min(totalKm * 0.75, liters * petrolKmPerL);
+}
 
 export interface Consumption {
   fuel: Fuel;
@@ -59,10 +72,30 @@ export function consumptionFor(fuel: Fuel, refuels: Refuel[], trips: Trip[] = []
 
   // 2. Full-tank / auto-cut intervals
   const full = list.filter(r => r.fillType === 'full');
+  const petrolKmPerL = fuel === 'cng' ? consumptionFor('petrol', refuels, trips).value : TYPICAL.petrol;
+  const petrolOdos = fuel === 'cng'
+    ? refuels.filter(r => r.fuel === 'petrol').map(r => r.odometer)
+    : [];
+  let needleAdjusted = 0;
+
   const samples: number[] = [];
   for (let i = 1; i < full.length; i++) {
-    const km = full[i].odometer - full[i - 1].odometer;
-    if (km > 5 && full[i].qty > 0) samples.push(km / full[i].qty);
+    const o0 = full[i - 1].odometer;
+    const o1 = full[i].odometer;
+    let km = o1 - o0;
+    if (km > 5 && full[i].qty > 0) {
+      if (fuel === 'cng') {
+        const hadPetrolFill = petrolOdos.some(po => po > o0 && po < o1);
+        if (!hadPetrolFill) {
+          const pKm = petrolKmFromNeedleDrop(full[i - 1].petrolLevelPct, full[i].petrolLevelPct, km, petrolKmPerL);
+          if (pKm > 0) {
+            km -= pKm;
+            needleAdjusted++;
+          }
+        }
+      }
+      samples.push(km / full[i].qty);
+    }
   }
   samples.reverse(); // newest first
 
@@ -73,7 +106,7 @@ export function consumptionFor(fuel: Fuel, refuels: Refuel[], trips: Trip[] = []
     const last = list[list.length - 1];
     return {
       fuel, value, kind: 'measured',
-      basis: `${fmt1(value)} ${kmPerUnitLabel(fuel)} from your last ${Math.min(samples.length, 6)} full refuel${samples.length > 1 ? 's' : ''}`,
+      basis: `${fmt1(value)} ${kmPerUnitLabel(fuel)} from your last ${Math.min(samples.length, 6)} full refuel${samples.length > 1 ? 's' : ''}${needleAdjusted > 0 ? ' (petrol-adjusted)' : ''}`,
       samples, lastUnitPrice: last?.unitPrice,
       costPerKm: last?.unitPrice != null ? last.unitPrice / value : undefined,
       medianSpread: spread,
@@ -82,14 +115,27 @@ export function consumptionFor(fuel: Fuel, refuels: Refuel[], trips: Trip[] = []
 
   // 3. Cumulative partial-fill estimate (3+ fills spanning >100 km)
   if (list.length >= 3) {
-    const kmSpan = list[list.length - 1].odometer - list[0].odometer;
+    let kmSpan = list[list.length - 1].odometer - list[0].odometer;
     const qtySpan = list.slice(1).reduce((s, r) => s + r.qty, 0);
     if (kmSpan > 100 && qtySpan > 0) {
+      let spanAdjusted = false;
+      if (fuel === 'cng') {
+        const o0 = list[0].odometer;
+        const o1 = list[list.length - 1].odometer;
+        const hadPetrolFill = petrolOdos.some(po => po > o0 && po < o1);
+        if (!hadPetrolFill) {
+          const pKm = petrolKmFromNeedleDrop(list[0].petrolLevelPct, list[list.length - 1].petrolLevelPct, kmSpan, petrolKmPerL);
+          if (pKm > 0) {
+            kmSpan -= pKm;
+            spanAdjusted = true;
+          }
+        }
+      }
       const value = kmSpan / qtySpan;
       const last = list[list.length - 1];
       return {
         fuel, value, kind: 'estimated',
-        basis: `~${fmt1(value)} ${kmPerUnitLabel(fuel)} cumulative across ${list.length} fills (${Math.round(kmSpan)} km)`,
+        basis: `~${fmt1(value)} ${kmPerUnitLabel(fuel)} cumulative across ${list.length} fills (${Math.round(kmSpan)} km${spanAdjusted ? ', petrol-adjusted' : ''})`,
         samples: [value],
         lastUnitPrice: last?.unitPrice,
         costPerKm: last?.unitPrice != null ? last.unitPrice / value : undefined,

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db';
 import type { Fuel, PaymentMethod, Refuel } from '../db';
-import { fmt1, fmtINR, kmPerUnitLabel, qtyLabel } from '../fuel';
+import { fmt1, fmtINR, kmPerUnitLabel, petrolKmFromNeedleDrop, qtyLabel } from '../fuel';
 import { estimateFuelNeedlePct, prepareImageDataUrl, scanOdometerImage, scanPumpImage } from '../ocr';
 import { fetchNearbyPumps, haversineMeters, type NearbyPump } from '../geo';
 import { extractImageExif } from '../exif';
@@ -174,7 +174,11 @@ export default function LogRefuel({
     .filter(r => r.fuel === fuel && r.fillType === 'full' && r.odometer < (odoNow || Infinity))
     .sort((a, b) => b.odometer - a.odometer)[0];
   const previewKm = prevFull && odoNow > prevFull.odometer ? odoNow - prevFull.odometer : 0;
-  const preview = prevFull && resolvedQty > 0 && previewKm > 5 ? previewKm / resolvedQty : undefined;
+  const previewPetrolKm = fuel === 'cng' && prevFull
+    ? petrolKmFromNeedleDrop(prevFull.petrolLevelPct, petrolLevelPct, previewKm)
+    : 0;
+  const previewNetKm = Math.max(0, previewKm - previewPetrolKm);
+  const preview = prevFull && resolvedQty > 0 && previewNetKm > 5 ? previewNetKm / resolvedQty : undefined;
 
   const applyFileExif = async (f: File) => {
     const exif = await extractImageExif(f);
@@ -490,7 +494,9 @@ export default function LogRefuel({
                   <p className="hint warn">Lower than your last reading ({lastOdoAny} km) — double-check.</p>
                 )}
                 {prevFull && preview != null && (
-                  <p className="hint ok">✓ {fmt1(previewKm)} km since last full fill → {fmt1(preview)} {kmPerUnitLabel(fuel)}</p>
+                  <p className="hint ok">
+                    ✓ {fmt1(previewKm)} km{previewPetrolKm > 0 ? ` (−${fmt1(previewPetrolKm)} km petrol)` : ''} since last full fill → {fmt1(preview)} {kmPerUnitLabel(fuel)}
+                  </p>
                 )}
               </div>
             )}
