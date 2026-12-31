@@ -1,5 +1,26 @@
 import { createWorker } from 'tesseract.js';
 import type { Fuel } from './db';
+import { logEvent } from './logger';
+
+export const OCR_SPACE_KEY_STORAGE = 'tripfuel_ocrspace_key';
+
+export function getOcrSpaceKey(): string {
+  try {
+    return localStorage.getItem(OCR_SPACE_KEY_STORAGE)?.trim() || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setOcrSpaceKey(key: string): void {
+  try {
+    const clean = key.trim();
+    if (clean) localStorage.setItem(OCR_SPACE_KEY_STORAGE, clean);
+    else localStorage.removeItem(OCR_SPACE_KEY_STORAGE);
+  } catch {
+    /* ignore storage restrictions */
+  }
+}
 
 export interface PumpOcrResult {
   qty?: number;
@@ -89,6 +110,58 @@ function preprocessForOcr(dataUrl: string): Promise<string> {
     img.onerror = () => resolve(dataUrl);
     img.src = dataUrl;
   });
+}
+
+async function runOcrSpace(dataUrl: string): Promise<string | null> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+  const apiKey = getOcrSpaceKey() || 'helloworld';
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 12000);
+  try {
+    const form = new FormData();
+    form.append('apikey', apiKey);
+    form.append('base64Image', dataUrl);
+    form.append('OCREngine', '2');
+    form.append('scale', 'true');
+    form.append('detectOrientation', 'true');
+    form.append('isOverlayRequired', 'false');
+
+    const res = await fetch('https://api.ocr.space/parse/image', {
+      method: 'POST',
+      body: form,
+      signal: ctrl.signal,
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = (await res.json()) as {
+      IsErroredOnProcessing?: boolean;
+      ErrorMessage?: string | string[];
+      ParsedResults?: Array<{ ParsedText?: string }>;
+    };
+    if (json.IsErroredOnProcessing) {
+      const msg = Array.isArray(json.ErrorMessage) ? json.ErrorMessage.join('; ') : json.ErrorMessage;
+      throw new Error(msg || 'OCR.space processing error');
+    }
+    const text = json.ParsedResults?.map(r => r.ParsedText || '').join('\n').trim() || '';
+    return text || null;
+  } catch (e) {
+    logEvent('warn', 'ocr-space', 'OCR.space failed — falling back to Tesseract', e);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function runOcr(
+  dataUrl: string,
+  onProgress?: (pct: number) => void,
+): Promise<string> {
+  onProgress?.(20);
+  const cloudText = await runOcrSpace(dataUrl);
+  if (cloudText) {
+    onProgress?.(100);
+    return cloudText;
+  }
+  return runTesseract(dataUrl, onProgress);
 }
 
 async function runTesseract(
@@ -219,7 +292,7 @@ export async function scanPumpImage(
   dataUrl: string,
   onProgress?: (pct: number) => void,
 ): Promise<PumpOcrResult> {
-  const rawText = await runTesseract(dataUrl, onProgress);
+  const rawText = await runOcr(dataUrl, onProgress);
   return parsePumpText(rawText);
 }
 
@@ -228,7 +301,7 @@ export async function scanOdometerImage(
   prevOdo?: number,
   onProgress?: (pct: number) => void,
 ): Promise<OdoOcrResult> {
-  const rawText = await runTesseract(dataUrl, onProgress);
+  const rawText = await runOcr(dataUrl, onProgress);
   return parseOdoText(rawText, prevOdo);
 }
 
