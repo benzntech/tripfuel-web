@@ -80,14 +80,16 @@ function Shell() {
         {tab === 'obd' && <Live vehicleId={active} />}
         {tab === 'car' && <Car vehicleId={active} />}
       </main>
-      <nav aria-label="Primary">
-        {nav.map(t => (
-          <button key={t.key} className={tab === t.key ? 'on' : ''} onClick={() => setTab(t.key)}>
-            {t.icon}
-            <span>{t.label}</span>
-          </button>
-        ))}
-      </nav>
+      {tab !== 'log' && (
+        <nav aria-label="Primary">
+          {nav.map(t => (
+            <button key={t.key} className={tab === t.key ? 'on' : ''} onClick={() => setTab(t.key)}>
+              {t.icon}
+              <span>{t.label}</span>
+            </button>
+          ))}
+        </nav>
+      )}
     </div>
   );
 }

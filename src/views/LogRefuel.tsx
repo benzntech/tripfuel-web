@@ -9,7 +9,7 @@ import { extractImageExif } from '../exif';
 import { logEvent } from '../logger';
 import { useObd } from '../obdContext';
 import {
-  IconCamera, IconCheck, IconClose, IconPin, IconRotate, IconUpload,
+  IconCamera, IconCheck, IconClose, IconPin, IconRotate,
 } from '../components/Icons';
 
 const PAYMENTS: PaymentMethod[] = ['UPI', 'Cash', 'Credit Card', 'Debit Card', 'Online Payment'];
@@ -75,9 +75,7 @@ export default function LogRefuel({
   const [odoScan, setOdoScan] = useState<ScanState>(IDLE_SCAN);
   const [err, setErr] = useState('');
 
-  const pumpCamRef = useRef<HTMLInputElement>(null);
   const pumpFileRef = useRef<HTMLInputElement>(null);
-  const odoCamRef = useRef<HTMLInputElement>(null);
   const odoFileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -308,12 +306,8 @@ export default function LogRefuel({
 
   return (
     <div className="screen">
-      <input ref={pumpCamRef} type="file" accept="image/*" capture="environment" className="hidden-input"
-        onChange={e => void handlePumpFile(e.target.files?.[0] ?? null)} />
       <input ref={pumpFileRef} type="file" accept="image/*" className="hidden-input"
         onChange={e => void handlePumpFile(e.target.files?.[0] ?? null)} />
-      <input ref={odoCamRef} type="file" accept="image/*" capture="environment" className="hidden-input"
-        onChange={e => void handleOdoFile(e.target.files?.[0] ?? null)} />
       <input ref={odoFileRef} type="file" accept="image/*" className="hidden-input"
         onChange={e => void handleOdoFile(e.target.files?.[0] ?? null)} />
 
@@ -398,56 +392,45 @@ export default function LogRefuel({
         )}
       </div>
 
-      {/* 2. Optional Photo Scan (clean stacked rows, no cramped 2-col buttons) */}
-      <div className="detail-card log-card">
-        <div className="scan-row">
-          <div className="scan-row-main">
-            <span className="scan-row-title">Pump / Receipt</span>
-            {!photo ? (
-              <div className="scan-row-btns">
-                <button type="button" className="ghost-sm" onClick={() => pumpCamRef.current?.click()}>
-                  <IconCamera size={14} /> Camera
-                </button>
-                <button type="button" className="ghost-sm" onClick={() => pumpFileRef.current?.click()}>
-                  <IconUpload size={14} /> Gallery
-                </button>
-              </div>
-            ) : (
-              <div className="scan-row-thumb">
-                <img src={photo} alt="Fuel machine" />
+      {/* 2. Optional Photo Scan (1 tap per photo — OS lets you pick Camera or Gallery) */}
+      <div className="photo-pair">
+        <div className="photo-tile">
+          {!photo ? (
+            <button type="button" className="photo-pick" onClick={() => pumpFileRef.current?.click()}>
+              <IconCamera size={16} />
+              <span>Pump / Receipt</span>
+            </button>
+          ) : (
+            <div className="scan-row-thumb" style={{ justifyContent: 'space-between', width: '100%' }}>
+              <img src={photo} alt="Fuel machine" />
+              <div style={{ display: 'flex', gap: 6 }}>
                 <button type="button" className="ghost-sm" aria-label="Rotate pump photo" onClick={() => void rotatePump()}><IconRotate size={13} /></button>
                 <button type="button" className="ghost-sm danger" aria-label="Remove pump photo" onClick={() => { setPhoto(undefined); setPumpScan(IDLE_SCAN); }}><IconClose size={13} /></button>
               </div>
-            )}
-          </div>
+            </div>
+          )}
           <ScanStatus state={pumpScan} />
         </div>
 
-        <div className="scan-row">
-          <div className="scan-row-main">
-            <span className="scan-row-title">Odometer Photo</span>
-            {!odoPhoto ? (
-              <div className="scan-row-btns">
-                <button type="button" className="ghost-sm" onClick={() => odoCamRef.current?.click()}>
-                  <IconCamera size={14} /> Camera
-                </button>
-                <button type="button" className="ghost-sm" onClick={() => odoFileRef.current?.click()}>
-                  <IconUpload size={14} /> Gallery
-                </button>
-              </div>
-            ) : (
-              <div className="scan-row-thumb">
-                <img src={odoPhoto} alt="Odometer" />
+        <div className="photo-tile">
+          {!odoPhoto ? (
+            <button type="button" className="photo-pick" onClick={() => odoFileRef.current?.click()}>
+              <IconCamera size={16} />
+              <span>Odometer</span>
+            </button>
+          ) : (
+            <div className="scan-row-thumb" style={{ justifyContent: 'space-between', width: '100%' }}>
+              <img src={odoPhoto} alt="Odometer" />
+              <div style={{ display: 'flex', gap: 6 }}>
                 <button type="button" className="ghost-sm" aria-label="Rotate odometer photo" onClick={() => void rotateOdo()}><IconRotate size={13} /></button>
                 <button type="button" className="ghost-sm danger" aria-label="Remove odometer photo" onClick={() => { setOdoPhoto(undefined); setOdoScan(IDLE_SCAN); }}><IconClose size={13} /></button>
               </div>
-            )}
-          </div>
+            </div>
+          )}
           <ScanStatus state={odoScan} />
         </div>
-
-        {exifNote && <p className="hint ok" style={{ marginTop: 8 }}>{exifNote}</p>}
       </div>
+      {exifNote && <p className="hint ok">{exifNote}</p>}
 
       {/* 3. Station & Location */}
       <div className="detail-card log-card">
@@ -459,9 +442,10 @@ export default function LogRefuel({
                 <IconPin size={12} /> {gpsArea || `${loc.lat}, ${loc.lng}`}
               </a>
             ) : (
-              <span className="tag">{locLoading ? 'Getting GPS…' : 'No GPS'}</span>
+              <button type="button" className="tag-btn" onClick={grabGps} disabled={locLoading}>
+                <IconPin size={12} /> {locLoading ? 'Getting GPS…' : 'Tap for GPS'}
+              </button>
             )}
-            <button type="button" className="ghost-sm" aria-label="Refresh GPS" onClick={grabGps} disabled={locLoading}>↻</button>
           </span>
         </div>
 
