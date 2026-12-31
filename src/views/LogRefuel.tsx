@@ -318,81 +318,35 @@ export default function LogRefuel({
         onChange={e => void handleOdoFile(e.target.files?.[0] ?? null)} />
 
       {/* Clean Header */}
-      <div className="wiz-head">
+      <div className="wiz-head" style={{ marginBottom: 16 }}>
         {onCancel && <button type="button" className="ghost-sm ico-btn" aria-label="Back" onClick={onCancel}>←</button>}
         <h2 style={{ margin: 0 }}>Log Fuel</h2>
         {vehicle?.plate && <span className="wiz-badge" style={{ marginLeft: 'auto' }}>{vehicle.plate}</span>}
       </div>
 
-      {/* Fuel & Fill-Type Row */}
-      <div className="row2" style={{ marginTop: 10 }}>
-        <div className="seg" style={{ marginTop: 0 }}>
+      {/* Fuel Selector (full-width, roomy) */}
+      {fuels.length > 1 && (
+        <div className="seg" style={{ marginTop: 0, marginBottom: 14 }}>
           {fuels.map(f => (
             <button key={f} type="button" className={fuel === f ? 'on' : ''} onClick={() => setFuel(f)}>
               {f === 'cng' ? 'CNG' : 'Petrol'}
             </button>
           ))}
         </div>
-        <div className="seg" style={{ marginTop: 0 }}>
-          <button type="button" className={fillType === 'full' ? 'on' : ''} onClick={() => setFillType('full')}>Full</button>
-          <button type="button" className={fillType === 'partial' ? 'on' : ''} onClick={() => setFillType('partial')}>Partial</button>
-        </div>
-      </div>
+      )}
 
-      {/* 1. Optional Photo Auto-Fill */}
-      <div className="upload-pair" style={{ marginTop: 12 }}>
-        <div className="up-card">
-          <span className="up-title">Pump / Receipt</span>
-          {!photo ? (
-            <div className="up-btns">
-              <button type="button" className="ghost-sm" onClick={() => pumpCamRef.current?.click()}>
-                <IconCamera size={13} /> Camera
-              </button>
-              <button type="button" className="ghost-sm" onClick={() => pumpFileRef.current?.click()}>
-                <IconUpload size={13} /> Upload
-              </button>
-            </div>
-          ) : (
-            <div className="wiz-thumb">
-              <img src={photo} alt="Fuel machine" />
-              <div className="cap-toolbar">
-                <button type="button" className="ghost-sm" onClick={() => void rotatePump()}><IconRotate size={12} /></button>
-                <button type="button" className="ghost-sm danger" onClick={() => { setPhoto(undefined); setPumpScan(IDLE_SCAN); }}><IconClose size={12} /></button>
-              </div>
-            </div>
-          )}
-          <ScanStatus state={pumpScan} />
+      {/* 1. Core Numbers Card */}
+      <div className="detail-card log-card">
+        <div className="log-card-head">
+          <h3>Fill &amp; Odometer</h3>
+          <div className="pill-toggle" role="group" aria-label="Fill type">
+            <button type="button" className={fillType === 'full' ? 'on' : ''} onClick={() => setFillType('full')}>Full</button>
+            <button type="button" className={fillType === 'partial' ? 'on' : ''} onClick={() => setFillType('partial')}>Partial</button>
+          </div>
         </div>
 
-        <div className="up-card">
-          <span className="up-title">Odometer</span>
-          {!odoPhoto ? (
-            <div className="up-btns">
-              <button type="button" className="ghost-sm" onClick={() => odoCamRef.current?.click()}>
-                <IconCamera size={13} /> Camera
-              </button>
-              <button type="button" className="ghost-sm" onClick={() => odoFileRef.current?.click()}>
-                <IconUpload size={13} /> Upload
-              </button>
-            </div>
-          ) : (
-            <div className="wiz-thumb">
-              <img src={odoPhoto} alt="Odometer" />
-              <div className="cap-toolbar">
-                <button type="button" className="ghost-sm" onClick={() => void rotateOdo()}><IconRotate size={12} /></button>
-                <button type="button" className="ghost-sm danger" onClick={() => { setOdoPhoto(undefined); setOdoScan(IDLE_SCAN); }}><IconClose size={12} /></button>
-              </div>
-            </div>
-          )}
-          <ScanStatus state={odoScan} />
-        </div>
-      </div>
-      {exifNote && <p className="hint ok">{exifNote}</p>}
-
-      {/* 2. Numbers (All visible on one screen) */}
-      <div className="detail-card">
-        <div className="row2">
-          <label style={{ marginTop: 0 }}>Total (₹)
+        <div className="row2 log-grid">
+          <label>Total (₹)
             <input
               inputMode="decimal"
               placeholder={resolvedTotal ? fmt1(resolvedTotal) : 'e.g. 903'}
@@ -400,7 +354,7 @@ export default function LogRefuel({
               onChange={e => setTotalStr(e.target.value)}
             />
           </label>
-          <label style={{ marginTop: 0 }}>Price (₹/{unit})
+          <label>Price (₹/{unit})
             <input
               inputMode="decimal"
               placeholder={resolvedPrice ? fmt1(resolvedPrice) : (fuel === 'cng' ? '101.5' : '108.5')}
@@ -410,8 +364,8 @@ export default function LogRefuel({
           </label>
         </div>
 
-        <div className="row2">
-          <label style={{ marginBottom: 0 }}>Quantity ({unit})
+        <div className="row2 log-grid" style={{ marginTop: 14 }}>
+          <label>Quantity ({unit})
             <input
               inputMode="decimal"
               placeholder={resolvedQty ? fmt1(resolvedQty) : (fuel === 'cng' ? '8.90' : '10.0')}
@@ -419,7 +373,7 @@ export default function LogRefuel({
               onChange={e => setQtyStr(e.target.value)}
             />
           </label>
-          <label style={{ marginBottom: 0 }}>Odometer (km)
+          <label>Odometer (km)
             <input
               inputMode="numeric"
               placeholder={lastOdoAny ? `Last ${lastOdoAny}` : 'e.g. 132218'}
@@ -429,21 +383,76 @@ export default function LogRefuel({
           </label>
         </div>
 
-        {odoTooLow && (
-          <p className="hint warn">Lower than your last reading ({lastOdoAny} km) — double-check.</p>
-        )}
-        {prevFull && preview != null && (
-          <p className="hint ok">✓ {fmt1(previewKm)} km since last full fill → {fmt1(preview)} {kmPerUnitLabel(fuel)}</p>
-        )}
-        {resolvedTotal > 0 && resolvedQty > 0 && (
-          <p className="hint">Computed: <b>{fmtINR(resolvedTotal)}</b> · {fmt1(resolvedQty)} {unit} @ ₹{fmt1(resolvedPrice)}</p>
+        {(odoTooLow || (prevFull && preview != null) || (resolvedTotal > 0 && resolvedQty > 0)) && (
+          <div className="log-summary">
+            {odoTooLow && (
+              <p className="hint warn">Lower than your last reading ({lastOdoAny} km) — double-check.</p>
+            )}
+            {prevFull && preview != null && (
+              <p className="hint ok">✓ {fmt1(previewKm)} km since last full fill → {fmt1(preview)} {kmPerUnitLabel(fuel)}</p>
+            )}
+            {resolvedTotal > 0 && resolvedQty > 0 && (
+              <p className="hint">Computed: <b>{fmtINR(resolvedTotal)}</b> · {fmt1(resolvedQty)} {unit} @ ₹{fmt1(resolvedPrice)}</p>
+            )}
+          </div>
         )}
       </div>
 
+      {/* 2. Optional Photo Scan (clean stacked rows, no cramped 2-col buttons) */}
+      <div className="detail-card log-card">
+        <div className="scan-row">
+          <div className="scan-row-main">
+            <span className="scan-row-title">Pump / Receipt</span>
+            {!photo ? (
+              <div className="scan-row-btns">
+                <button type="button" className="ghost-sm" onClick={() => pumpCamRef.current?.click()}>
+                  <IconCamera size={14} /> Camera
+                </button>
+                <button type="button" className="ghost-sm" onClick={() => pumpFileRef.current?.click()}>
+                  <IconUpload size={14} /> Gallery
+                </button>
+              </div>
+            ) : (
+              <div className="scan-row-thumb">
+                <img src={photo} alt="Fuel machine" />
+                <button type="button" className="ghost-sm" aria-label="Rotate pump photo" onClick={() => void rotatePump()}><IconRotate size={13} /></button>
+                <button type="button" className="ghost-sm danger" aria-label="Remove pump photo" onClick={() => { setPhoto(undefined); setPumpScan(IDLE_SCAN); }}><IconClose size={13} /></button>
+              </div>
+            )}
+          </div>
+          <ScanStatus state={pumpScan} />
+        </div>
+
+        <div className="scan-row">
+          <div className="scan-row-main">
+            <span className="scan-row-title">Odometer Photo</span>
+            {!odoPhoto ? (
+              <div className="scan-row-btns">
+                <button type="button" className="ghost-sm" onClick={() => odoCamRef.current?.click()}>
+                  <IconCamera size={14} /> Camera
+                </button>
+                <button type="button" className="ghost-sm" onClick={() => odoFileRef.current?.click()}>
+                  <IconUpload size={14} /> Gallery
+                </button>
+              </div>
+            ) : (
+              <div className="scan-row-thumb">
+                <img src={odoPhoto} alt="Odometer" />
+                <button type="button" className="ghost-sm" aria-label="Rotate odometer photo" onClick={() => void rotateOdo()}><IconRotate size={13} /></button>
+                <button type="button" className="ghost-sm danger" aria-label="Remove odometer photo" onClick={() => { setOdoPhoto(undefined); setOdoScan(IDLE_SCAN); }}><IconClose size={13} /></button>
+              </div>
+            )}
+          </div>
+          <ScanStatus state={odoScan} />
+        </div>
+
+        {exifNote && <p className="hint ok" style={{ marginTop: 8 }}>{exifNote}</p>}
+      </div>
+
       {/* 3. Station & Location */}
-      <div className="detail-card">
-        <div className="cap-head" style={{ marginBottom: 6 }}>
-          <span>Fuel station</span>
+      <div className="detail-card log-card">
+        <div className="cap-head" style={{ marginBottom: 10 }}>
+          <h3 style={{ margin: 0 }}>Fuel station</h3>
           <span className="gps-inline">
             {loc ? (
               <a className="tag ok inline-link" href={`https://maps.google.com/?q=${loc.lat},${loc.lng}`} target="_blank" rel="noreferrer">
@@ -452,14 +461,14 @@ export default function LogRefuel({
             ) : (
               <span className="tag">{locLoading ? 'Getting GPS…' : 'No GPS'}</span>
             )}
-            <button type="button" className="ghost-sm" onClick={grabGps} disabled={locLoading}>↻</button>
+            <button type="button" className="ghost-sm" aria-label="Refresh GPS" onClick={grabGps} disabled={locLoading}>↻</button>
           </span>
         </div>
 
         {nearbyPumps.length > 0 && (
           <select
             className="pump-select"
-            style={{ maxWidth: '100%', marginBottom: 8 }}
+            style={{ maxWidth: '100%', marginBottom: 10 }}
             value={station}
             onChange={e => setStation(e.target.value)}
           >
@@ -485,7 +494,7 @@ export default function LogRefuel({
         />
 
         {recentStations.length > 0 && (
-          <div className="chips compact" style={{ marginBottom: 0 }}>
+          <div className="chips compact" style={{ marginTop: 10, marginBottom: 0 }}>
             {recentStations.map(s => (
               <button key={s} type="button" className={station === s ? 'chip on' : 'chip'} onClick={() => setStation(s)}>
                 {s}
@@ -494,14 +503,17 @@ export default function LogRefuel({
           </div>
         )}
         {!pumpLookupBusy && pumpLookupStatus === 'empty' && nearbyPumps.length === 0 && (
-          <p className="hint">No pump mapped nearby in OpenStreetMap — type it once and TripFuel remembers it.</p>
+          <p className="hint" style={{ marginTop: 8 }}>No pump mapped nearby in OpenStreetMap — type it once and TripFuel remembers it.</p>
         )}
       </div>
 
       {/* 4. Collapsible More Options */}
-      <div className="detail-card">
+      <div className="detail-card log-card">
         <div className="adv-head" onClick={() => setMoreOpen(!moreOpen)} style={{ cursor: 'pointer' }}>
-          <h3>More details (date, payment, needle)</h3>
+          <div>
+            <h3>More details</h3>
+            <span className="adv-sub">Date &amp; time, payment, petrol needle</span>
+          </div>
           <span className="tag">{moreOpen ? '▲' : '▼'}</span>
         </div>
 
