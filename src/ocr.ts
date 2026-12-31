@@ -312,39 +312,40 @@ export function estimateFuelNeedlePct(dataUrl: string): Promise<number | undefin
       c.height = img.height;
       const ctx = c.getContext('2d')!;
       ctx.drawImage(img, 0, 0);
-      // Sample right-lower sub-dial region (x: 64%..82%, y: 58%..80%)
-      const rx = Math.round(c.width * 0.64);
+      // Sample right-lower sub-dial region (x: 66%..78%, y: 58%..74%)
+      const rx = Math.round(c.width * 0.66);
       const ry = Math.round(c.height * 0.58);
-      const rw = Math.max(20, Math.round(c.width * 0.18));
-      const rh = Math.max(20, Math.round(c.height * 0.22));
+      const rw = Math.max(20, Math.round(c.width * 0.12));
+      const rh = Math.max(20, Math.round(c.height * 0.16));
       const d = ctx.getImageData(rx, ry, rw, rh).data;
       const cx = rw * 0.5;
       const cy = rh * 0.55;
+      const maxR = Math.min(rw, rh) * 0.36;
+      const minR = Math.min(rw, rh) * 0.12;
 
-      let sumCos = 0, sumSin = 0, count = 0;
-      for (let y = 0; y < rh; y++) {
-        for (let x = 0; x < rw; x++) {
+      // Cast radial rays clockwise from E (135° = bottom-left) through 1/2 (225° = top-left) to F (315° = top-right)
+      let bestDeg = -1;
+      let bestScore = 0;
+      for (let deg = 135; deg <= 315; deg += 3) {
+        const rad = (deg * Math.PI) / 180;
+        const cos = Math.cos(rad);
+        const sin = Math.sin(rad);
+        let score = 0;
+        for (let r = minR; r <= maxR; r += 1.5) {
+          const x = Math.round(cx + r * cos);
+          const y = Math.round(cy + r * sin);
+          if (x < 0 || x >= rw || y < 0 || y >= rh) continue;
           const i = (y * rw + x) * 4;
           const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-          if (lum > 215) {
-            const dx = x - cx;
-            const dy = y - cy;
-            const dist = Math.hypot(dx, dy);
-            if (dist > rw * 0.12 && dist < rw * 0.45) {
-              const ang = Math.atan2(dy, dx);
-              sumCos += Math.cos(ang);
-              sumSin += Math.sin(ang);
-              count++;
-            }
-          }
+          if (lum > 200) score++;
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          bestDeg = deg;
         }
       }
-      if (count < 8) { resolve(undefined); return; }
-      // Map angle from bottom-left (E ~ 140 deg) clockwise through left/top to top-right (F ~ -40 deg)
-      let deg = (Math.atan2(sumSin, sumCos) * 180) / Math.PI;
-      if (deg < -90) deg += 360;
-      // Normalize: E = 150°, F = -30° -> span 180°
-      const pct = Math.round(Math.max(0, Math.min(100, ((150 - deg) / 180) * 100)));
+      if (bestDeg < 0 || bestScore < 4) { resolve(undefined); return; }
+      const pct = Math.round(Math.max(0, Math.min(100, ((bestDeg - 135) / 180) * 100)));
       resolve(pct);
     };
     img.onerror = () => resolve(undefined);
