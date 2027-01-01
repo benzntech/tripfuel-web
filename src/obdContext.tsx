@@ -57,7 +57,7 @@ interface ObdCtxValue {
   rec: ActiveRec | null;
   switches: FuelSwitchEvent[];
   canBle: boolean;
-  startBle: () => Promise<void>;
+  startBle: (showAll?: boolean) => Promise<void>;
   disconnect: () => void;
   toggleRecord: (vehicleId: number) => Promise<number | null>;
   refreshFaults: () => Promise<void>;
@@ -272,7 +272,7 @@ export function ObdProvider({ children }: { children: ReactNode }) {
     setSource(g);
   };
 
-  const startBle = async () => {
+  const startBle = async (showAll = false) => {
     setErr('');
     setBusy(true);
     manualDiscRef.current = false;
@@ -285,17 +285,30 @@ export function ObdProvider({ children }: { children: ReactNode }) {
         'e7810a71-73ae-499d-8c15-faa9aef0c3f2',
         '6e400001-b5a3-f393-e0a9-e50e24dcca9e',
       ];
+      // Match only OBD-II BLE adapters (by UART service UUID or common adapter name prefix; case-sensitive in Web Bluetooth)
+      const obdNamePrefixes = [
+        'OBD', 'obd', 'ELM', 'elm', 'MODAXE', 'Modaxe',
+        'Vgate', 'VGATE', 'vLinker', 'V-LINK', 'IOS-Vlink',
+        'iCar', 'ICAR', 'VEEPEAK', 'Veepeak', 'KONNWEI', 'Konnwei',
+        'Carista', 'M-OBD', 'ScanTool', 'BAFX', 'OBDBLE',
+      ];
+      const obdFilters = [
+        ...optServices.map(s => ({ services: [s] })),
+        ...obdNamePrefixes.map(namePrefix => ({ namePrefix })),
+      ];
+      const options = showAll
+        ? { acceptAllDevices: true, optionalServices: optServices }
+        : { filters: obdFilters, optionalServices: optServices };
       let dev: any;
       try {
-        dev = await nav.bluetooth.requestDevice({
-          acceptAllDevices: true,
-          optionalServices: optServices,
-        });
+        dev = await nav.bluetooth.requestDevice(options);
       } catch (firstErr: any) {
         if (firstErr?.name === 'NotFoundError' || firstErr === 2 || firstErr?.code === 2) {
           throw firstErr;
         }
-        dev = await nav.bluetooth.requestDevice({ acceptAllDevices: true });
+        dev = await nav.bluetooth.requestDevice(
+          showAll ? { acceptAllDevices: true } : { filters: obdFilters },
+        );
       }
 
       if (devRef.current !== dev) {
@@ -324,7 +337,9 @@ export function ObdProvider({ children }: { children: ReactNode }) {
         : String(e);
       const isCancel = e === 2 || e?.code === 2 || e?.name === 'NotFoundError';
       const msg = isCancel
-        ? 'No BLE OBD adapter selected (or cancelled). On iPhone/Bluefy: 1) Allow Bluetooth in iPhone Settings → Bluefy, 2) Turn car ignition ON, 3) Only BLE 4.0+ adapters appear on iPhone (Classic BT 2.1 dongles are not supported by iOS).'
+        ? (showAll
+          ? 'No BLE OBD adapter selected (or cancelled). Turn car ignition ON and verify Bluetooth/Nearby devices permission is allowed.'
+          : 'No matching OBD BLE adapter found (or cancelled). Turn car ignition ON, or tap "Scan all BLE devices" below if your adapter uses a custom name.')
         : (e?.message || `Bluetooth error (${detail})`);
       logEvent('error', 'obd', msg, detail);
       setErr(msg);

@@ -176,32 +176,57 @@ function u32(b: string[]) {
 // Standard OBD-II Mode 01 PIDs (queried individually for maximum ECU/ELM327 compatibility)
 const PIDS_ALL = '0101 0104 0105 010C 010D 0111 012F 0151';
 
-function decodePid51(code: number): { label: string; active: Fuel } | null {
-  if (code === 0x06 || code === 0x0B || code === 0x0C) return { label: 'CNG (OBD 01 51)', active: 'cng' };
-  if (code === 0x01 || code === 0x02 || code === 0x03 || code === 0x04) return { label: 'Petrol (OBD 01 51)', active: 'petrol' };
-  if (code === 0x09 || code === 0x0A || code === 0x11) return { label: 'Bi-fuel Petrol/CNG', active: 'cng' };
+function decodePid51(code: number): { label: string; active?: Fuel } | null {
+  if (code === 0x06) return { label: 'CNG (OBD 01 51: 0x06)', active: 'cng' };
+  if (code === 0x0D) return { label: 'Bi-fuel CNG (OBD 01 51: 0x0D)', active: 'cng' };
+  if (code === 0x01) return { label: 'Petrol (OBD 01 51: 0x01)', active: 'petrol' };
+  if (code === 0x09) return { label: 'Bi-fuel Petrol (OBD 01 51: 0x09)', active: 'petrol' };
+  if (code === 0x11) return { label: 'Hybrid Petrol (OBD 01 51: 0x11)', active: 'petrol' };
+  if (code === 0x05) return { label: 'LPG (OBD 01 51: 0x05)' };
+  if (code === 0x0C) return { label: 'Bi-fuel LPG (OBD 01 51: 0x0C)' };
+  if (code === 0x04) return { label: 'Diesel (OBD 01 51: 0x04)' };
+  if (code === 0x02 || code === 0x03 || code === 0x0A || code === 0x0B) {
+    return { label: `Alcohol/Flex (OBD 01 51: 0x${code.toString(16).toUpperCase().padStart(2, '0')})` };
+  }
   return null;
 }
 
-function parseSinglePid(raw: string, pidHex: string): number[] | null {
+const PID_BYTE_LEN: Record<string, number> = {
+  '00': 4, '20': 4, '40': 4, '60': 4, '80': 4, 'A0': 4,
+  '01': 4, '04': 1, '05': 1, '06': 1, '07': 1, '0C': 2,
+  '0D': 1, '11': 1, '31': 2, '51': 1, 'A6': 4,
+};
+
+function parseAllPidReplies(raw: string, pidHex: string): number[][] {
   const targetPid = pidHex.toUpperCase();
+  const maxLen = PID_BYTE_LEN[targetPid] ?? 8;
   const lines = raw
     .replace(/>/g, '\n')
     .split(/\r?\n|\r/g)
     .map(s => s.trim())
     .filter(Boolean);
+  const out: number[][] = [];
   for (const ln of lines) {
     const tokens = normalizeHexLine(ln).map(t => t.toUpperCase());
     for (let i = 0; i + 1 < tokens.length; i++) {
       if (tokens[i] === '41' && tokens[i + 1] === targetPid) {
-        return tokens
-          .slice(i + 2)
-          .filter(h => /^[0-9A-F]{2}$/.test(h))
-          .map(h => parseInt(h, 16));
+        const vals: number[] = [];
+        for (let j = i + 2; j < tokens.length && vals.length < maxLen; j++) {
+          const h = tokens[j];
+          if (!/^[0-9A-F]{2}$/.test(h)) break;
+          vals.push(parseInt(h, 16));
+        }
+        if (vals.length > 0) out.push(vals);
+        i += vals.length + 1;
       }
     }
   }
-  return null;
+  return out;
+}
+
+function parseSinglePid(raw: string, pidHex: string): number[] | null {
+  const all = parseAllPidReplies(raw, pidHex);
+  return all.length > 0 ? all[0] : null;
 }
 
 function decodeDtcBytes(hexBytes: string[]): string[] {
@@ -291,6 +316,14 @@ export class GattObd implements ObdSource {
   private lastWriteErr = '';
   private lastMil = false;
   private lastOdoKm = 0;
+  private lastActiveFuel: Fuel = 'petrol';
+  private lastFuelCode: number | null = null;
+  private lastFuelType = 'Standard OBD-II';
+  private lastCoolant = 0;
+  private lastVoltage = 0;
+  private closed = false;
+  private capsScanned = false;
+  private supportedPids: Set<string> | null = null;
   private enc = new TextEncoder();
   private onNotify = (e: Event) => {
     this.rxCount++;
@@ -338,7 +371,8 @@ export class GattObd implements ObdSource {
     return run;
   }
 
-  private async rawOnUnlocked(char: any, cmd: string, timeoutMs = 800, preferNoResp = false): Promise<string> {
+  private async rawOnUnlocked(char: any, cmd: string, timeoutMs = 1100, preferNoResp = false): Promise<string> {
+    if (this.closed) return '';
     const cleanCmd = cmd.replace(/\s+/g, '');
     this.buf = '';
     if (this.pending) {
@@ -392,19 +426,76 @@ export class GattObd implements ObdSource {
     this.pending = null;
 
     if (timedOut) {
-      // Brief settle so any late trailing bytes from a slow command don't trip the next prompt
-      await new Promise(r => setTimeout(r, 40));
+      // Wait slightly longer so a busy ELM327 finishes sending '>' instead of aborting with STOPPED
+      await new Promise(r => setTimeout(r, 150));
       this.buf = '';
     }
     return out;
   }
 
-  private rawOn(char: any, cmd: string, timeoutMs = 800, preferNoResp = false): Promise<string> {
+  private rawOn(char: any, cmd: string, timeoutMs = 1100, preferNoResp = false): Promise<string> {
     return this.enqueue(() => this.rawOnUnlocked(char, cmd, timeoutMs, preferNoResp));
   }
 
-  private raw(cmd: string, timeoutMs = 800): Promise<string> {
+  private raw(cmd: string, timeoutMs = 1100): Promise<string> {
     return this.enqueue(() => this.rawOnUnlocked(this.writeChar, cmd, timeoutMs, this.preferNoResp));
+  }
+
+  private async discoverCapabilities(): Promise<void> {
+    if (this.capsScanned || this.closed) return;
+    const bases = [0x00, 0x20, 0x40, 0x60, 0x80, 0xA0];
+    const found = new Set<string>();
+    let gotAny = false;
+
+    for (const base of bases) {
+      const pidHex = base.toString(16).toUpperCase().padStart(2, '0');
+      const rep = await this.raw(`01${pidHex}`, base === 0x00 ? 4500 : 1400);
+      // Merge ALL responding ECUs (e.g. BOTH 7E9 Hybrid/TCM AND 7E8 Engine ECM — not just the first!)
+      const replies = parseAllPidReplies(rep, pidHex).filter(d => d.length >= 4);
+      if (replies.length === 0) break;
+      gotAny = true;
+      let mergedMask = 0;
+      for (const data of replies) {
+        const mask = (((data[0] << 24) | (data[1] << 16) | (data[2] << 8) | data[3]) >>> 0);
+        mergedMask = (mergedMask | mask) >>> 0;
+      }
+      for (let i = 0; i < 32; i++) {
+        if ((mergedMask & (1 << (31 - i))) !== 0) {
+          found.add((base + i + 1).toString(16).toUpperCase().padStart(2, '0'));
+        }
+      }
+      // Continue scanning if ANY ECU advertises the next PID range (bit 0)
+      if ((mergedMask & 1) === 0) break;
+    }
+
+    if (!gotAny) return;
+    this.capsScanned = true;
+    this.supportedPids = found;
+    if (!found.has('51')) {
+      this.lastFuelType = '0151 not supported by ECU';
+    }
+    const sorted = [...found].sort();
+    logEvent(
+      'info',
+      'obd-pids',
+      `${sorted.length} Mode 01 PIDs supported across all ECUs (51=${found.has('51') ? 'yes' : 'no'}, A6=${found.has('A6') ? 'yes' : 'no'}, 06=${found.has('06') ? 'yes' : 'no'}, 07=${found.has('07') ? 'yes' : 'no'}, 31=${found.has('31') ? 'yes' : 'no'})`,
+      sorted.join(' '),
+    );
+
+    // Explicitly probe key fuel/distance PIDs & headers once so we know exactly what 7E8 vs 7E9 returns
+    await this.raw('ATH1', 800);
+    const ecuRaw = await this.raw('010D', 1500);
+    const p51Raw = await this.raw('0151', 1500);
+    const pA6Raw = await this.raw('01A6', 1500);
+    const p31Raw = await this.raw('0131', 1500);
+    await this.raw('ATH0', 800);
+    logEvent('info', 'obd-ecus', 'ECU header scan (010D)', cleanLog(ecuRaw));
+    logEvent(
+      'info',
+      'obd-probe',
+      'Direct probe 0151 / 01A6 / 0131',
+      `51:[${cleanLog(p51Raw)}] A6:[${cleanLog(pA6Raw)}] 31:[${cleanLog(p31Raw)}]`,
+    );
   }
 
   async start(): Promise<void> {
@@ -419,13 +510,13 @@ export class GattObd implements ObdSource {
       }
     }
 
-    // Probe each writable characteristic with ATI (try WNR first, then W) and keep the winning mode
+    // Probe each writable characteristic with ATI (prefer W with flow control over WNR) and keep the winning mode
     let probed = '';
     for (const wc of this.writeChars) {
-      for (const noResp of [true, false]) {
+      for (const noResp of [false, true]) {
         if (noResp && !wc.properties.writeWithoutResponse) continue;
         if (!noResp && !wc.properties.write) continue;
-        const rep = await this.rawOn(wc, 'ATI', 800, noResp);
+        const rep = await this.rawOn(wc, 'ATI', 1000, noResp);
         if (rep.trim().length > 0) {
           this.writeChar = wc;
           this.preferNoResp = noResp;
@@ -437,63 +528,113 @@ export class GattObd implements ObdSource {
     }
 
     const z = await this.raw('ATZ', 2500);
-    const e0 = await this.raw('ATE0', 600);
-    const l0 = await this.raw('ATL0', 600);
-    const s1 = await this.raw('ATS1', 600);
-    const sp0 = await this.raw('ATSP0', 600);
-    const p00 = await this.raw('0100', 4500); // wake & auto-search protocol
+    let e0 = await this.raw('ATE0', 900);
+    if (!/ok/i.test(e0)) e0 = await this.raw('ATE0', 900);
+    const l0 = await this.raw('ATL0', 900);
+    const s1 = await this.raw('ATS1', 900);
+    const sp0 = await this.raw('ATSP0', 900);
+    const p00 = await this.raw('0100', 5000); // wake & auto-search protocol
     logEvent(
       'info',
       'obd-init',
       `probe=${probed || 'none'} | tx=${this.txCount} rx=${this.rxCount}(${this.rxBytes}B) | ATZ=${cleanLog(z)} | 0100=${cleanLog(p00)}`,
       `sub=[${subStatus.join(',')}] wChar=${this.writeChar?.uuid} noResp=${this.preferNoResp} wErr=${this.lastWriteErr || 'none'} rxErr=${this.rxErrCount} E0=${cleanLog(e0)} L0=${cleanLog(l0)} S1=${cleanLog(s1)} SP0=${cleanLog(sp0)}`,
     );
+    if (parseSinglePid(p00, '00')) {
+      await this.discoverCapabilities();
+    }
   }
 
   async readAll(): Promise<Sample> {
     // Query individual standard PIDs (serialized via mutex) for maximum ECU/ELM327 clone compatibility
-    const rRpm = await this.raw('010C', 500);
-    const rSpd = await this.raw('010D', 500);
-    const rCool = await this.raw('0105', 500);
-    const rLoad = await this.raw('0104', 500);
-    const rThr = await this.raw('0111', 500);
-    const rFuel = await this.raw('0151', 500);
-    const rVolt = await this.raw('ATRV', 500);
-    // Query odometer (01A6) on first poll and every 5th poll to keep live refresh snappy
-    const queryOdo = this.pollCount % 5 === 0;
-    const rOdo = queryOdo ? await this.raw('01A6', 500) : '';
+    if (this.closed) {
+      throw new Error('OBD connection closed');
+    }
 
+    const hasPid = (pid: string) => this.supportedPids == null || this.supportedPids.has(pid);
+
+    const rRpm = await this.raw('010C', 1100);
+    const rSpd = await this.raw('010D', 1100);
+    const rCool = await this.raw('0105', 1100);
+    const rLoad = await this.raw('0104', 1100);
+    const rThr = await this.raw('0111', 1100);
+    const queryFuel = hasPid('51');
+    const rFuel = queryFuel ? await this.raw('0151', 1100) : '';
+    const rVolt = await this.raw('ATRV', 900);
+    // Query odometer (01A6) only when supported (every 5th poll to keep live refresh snappy)
+    const queryOdo = hasPid('A6') && this.pollCount % 5 === 0;
+    const rOdo = queryOdo ? await this.raw('01A6', 1100) : '';
+
+    // Once ECU wakes up (first valid RPM/speed reply), run one-time PID & multi-ECU discovery
     const rpmB = parseSinglePid(rRpm, '0C');
     const spdB = parseSinglePid(rSpd, '0D');
+    if (!this.capsScanned && (rpmB || spdB)) {
+      await this.discoverCapabilities();
+    }
+
+    // Log fuel trims (STFT/LTFT) if supported so Petrol <-> CNG shifts show up even without 0151
+    const wantTrims = this.capsScanned && (this.pollCount < 3 || this.pollCount % 10 === 0);
+    const rStft = wantTrims && this.supportedPids?.has('06') ? await this.raw('0106', 900) : '';
+    const rLtft = wantTrims && this.supportedPids?.has('07') ? await this.raw('0107', 900) : '';
     const coolB = parseSinglePid(rCool, '05');
     const loadB = parseSinglePid(rLoad, '04');
     const thrB = parseSinglePid(rThr, '11');
-    const fuelB = parseSinglePid(rFuel, '51');
+    const fuelB = queryFuel ? parseSinglePid(rFuel, '51') : null;
     const odoB = queryOdo ? parseSinglePid(rOdo, 'A6') : null;
+    const stftB = rStft ? parseSinglePid(rStft, '06') : null;
+    const ltftB = rLtft ? parseSinglePid(rLtft, '07') : null;
 
     const rpm = rpmB && rpmB.length >= 2 ? Math.round(((rpmB[0] << 8) | rpmB[1]) / 4) : 0;
     const speed = spdB && spdB.length >= 1 ? spdB[0] : 0;
-    const coolant = coolB && coolB.length >= 1 ? coolB[0] - 40 : 0;
+    if (coolB && coolB.length >= 1) this.lastCoolant = coolB[0] - 40;
+    const coolant = this.lastCoolant;
     const load = loadB && loadB.length >= 1 ? Math.round((loadB[0] / 255) * 100) : 0;
     const throttle = thrB && thrB.length >= 1 ? Math.round((thrB[0] / 255) * 100) : 0;
 
     const vMatch = rVolt.match(/(\d{1,2}\.\d)/);
-    const voltage = vMatch ? parseFloat(vMatch[1]) : 0;
+    if (vMatch) this.lastVoltage = parseFloat(vMatch[1]);
+    const voltage = this.lastVoltage;
 
     if (odoB && odoB.length >= 4) {
       this.lastOdoKm = (((odoB[0] << 24) | (odoB[1] << 16) | (odoB[2] << 8) | odoB[3]) >>> 0) * 0.1;
     }
 
-    const p51 = fuelB && fuelB.length >= 1 ? decodePid51(fuelB[0]) : null;
-    const activeFuel: Fuel = p51?.active ?? 'petrol';
+    const fuelCode = fuelB && fuelB.length >= 1 ? fuelB[0] : null;
+    const p51 = fuelCode !== null ? decodePid51(fuelCode) : null;
+    if (fuelCode !== null) {
+      const prevCode = this.lastFuelCode;
+      const nextFuel = p51?.active ?? this.lastActiveFuel;
+      const nextLabel = p51?.label ?? `OBD Fuel 0x${fuelCode.toString(16).toUpperCase().padStart(2, '0')}`;
+      if (prevCode !== null && prevCode !== fuelCode) {
+        logEvent(
+          'info',
+          'obd-fuel',
+          `0151 changed 0x${prevCode.toString(16).toUpperCase().padStart(2, '0')} -> 0x${fuelCode.toString(16).toUpperCase().padStart(2, '0')} (${this.lastActiveFuel} -> ${nextFuel})`,
+          `cool=${coolant}C rpm=${rpm} spd=${speed} raw=[${cleanLog(rFuel)}]`,
+        );
+      } else if (prevCode === null) {
+        logEvent(
+          'info',
+          'obd-fuel',
+          `Initial 0151=0x${fuelCode.toString(16).toUpperCase().padStart(2, '0')} (${nextFuel})`,
+          `label=${nextLabel} raw=[${cleanLog(rFuel)}]`,
+        );
+      }
+      this.lastFuelCode = fuelCode;
+      this.lastActiveFuel = nextFuel;
+      this.lastFuelType = nextLabel;
+    }
+    const activeFuel: Fuel = this.lastActiveFuel;
 
     // Log raw OBD replies on first 3 polls and every 10th poll for diagnostics
     if (this.pollCount < 3 || this.pollCount % 10 === 0) {
+      const stft = stftB && stftB.length >= 1 ? ((stftB[0] - 128) * 100 / 128).toFixed(1) : null;
+      const ltft = ltftB && ltftB.length >= 1 ? ((ltftB[0] - 128) * 100 / 128).toFixed(1) : null;
       logEvent(
         'info',
         'obd-data',
-        `#${this.pollCount} tx=${this.txCount} rx=${this.rxCount}(${this.rxBytes}B) rpm=${rpm} spd=${speed} cool=${coolant} V=${voltage} fuel=${activeFuel}`,
-        `0C:[${cleanLog(rRpm)}] 0D:[${cleanLog(rSpd)}] 05:[${cleanLog(rCool)}] 51:[${cleanLog(rFuel)}] RV:[${cleanLog(rVolt)}] A6:[${queryOdo ? cleanLog(rOdo) : 'skip'}] wErr=${this.lastWriteErr || 'none'} rxErr=${this.rxErrCount}`,
+        `#${this.pollCount} tx=${this.txCount} rx=${this.rxCount}(${this.rxBytes}B) rpm=${rpm} spd=${speed} cool=${coolant} V=${voltage} fuel=${activeFuel}(${fuelCode !== null ? '0x' + fuelCode.toString(16).toUpperCase().padStart(2, '0') : (queryFuel ? 'miss' : 'unsupported')})${stft !== null ? ` STFT=${stft}%` : ''}${ltft !== null ? ` LTFT=${ltft}%` : ''}`,
+        `0C:[${cleanLog(rRpm)}] 0D:[${cleanLog(rSpd)}] 05:[${cleanLog(rCool)}] 51:[${queryFuel ? cleanLog(rFuel) : 'skip'}] RV:[${cleanLog(rVolt)}] A6:[${queryOdo ? cleanLog(rOdo) : 'skip'}] wErr=${this.lastWriteErr || 'none'} rxErr=${this.rxErrCount}`,
       );
     }
     this.pollCount++;
@@ -508,7 +649,7 @@ export class GattObd implements ObdSource {
       voltage,
       fuelPct: 0,
       odometer: Math.round(this.lastOdoKm),
-      fuelType: p51?.label ?? (fuelB ? `OBD Fuel 0x${fuelB[0].toString(16)}` : 'Standard OBD-II'),
+      fuelType: this.lastFuelType,
       activeFuel,
       mil: this.lastMil,
     };
@@ -609,6 +750,7 @@ export class GattObd implements ObdSource {
   }
 
   close(): void {
+    this.closed = true;
     if (this.pending) {
       clearTimeout(this.pending.timer);
       this.pending.resolve('');
