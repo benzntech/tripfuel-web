@@ -21,6 +21,15 @@ export default function Car({ vehicleId }: { vehicleId: number }) {
   const [remTitle, setRemTitle] = useState('');
   const [remOdo, setRemOdo] = useState('');
   const [remDate, setRemDate] = useState('');
+  const [ocrKey, setOcrKey] = useState(() => {
+    try { return localStorage.getItem('tripfuel_ocr_key') ?? ''; } catch { return ''; }
+  });
+  const [grokKey, setGrokKey] = useState(() => {
+    try { return localStorage.getItem('tripfuel_grok_key') ?? ''; } catch { return ''; }
+  });
+  const [grokModel, setGrokModel] = useState(() => {
+    try { return localStorage.getItem('tripfuel_grok_model') ?? 'grok-2-vision-latest'; } catch { return 'grok-2-vision-latest'; }
+  });
   const [msg, setMsg] = useState('');
   const restoreRef = useRef<HTMLInputElement>(null);
 
@@ -250,6 +259,78 @@ export default function Car({ vehicleId }: { vehicleId: number }) {
         </label>
         <button type="button" className="cta" disabled={!remTitle.trim()} onClick={() => void addReminder()}>
           Add reminder
+        </button>
+      </div>
+
+      <div className="detail-card">
+        <h3>Grok Vision API (primary scan)</h3>
+        <p className="hint" style={{ marginTop: 0 }}>
+          Best accuracy on glowing CNG/petrol LED meters &amp; odometers. Key stays only on this device. Falls back to OCR.space / Tesseract if empty or offline.
+        </p>
+        <input
+          type="password"
+          value={grokKey}
+          onChange={e => setGrokKey(e.target.value)}
+          placeholder="Paste xAI API key (xai-...)"
+          autoComplete="off"
+        />
+        <label style={{ marginTop: 8 }}>Model
+          <input
+            value={grokModel}
+            onChange={e => setGrokModel(e.target.value)}
+            placeholder="grok-2-vision-latest"
+            autoComplete="off"
+          />
+        </label>
+        <button
+          type="button"
+          className="cta"
+          style={{ marginTop: 10 }}
+          onClick={() => {
+            try {
+              const k = grokKey.trim();
+              const m = grokModel.trim() || 'grok-2-vision-latest';
+              if (k) localStorage.setItem('tripfuel_grok_key', k);
+              else localStorage.removeItem('tripfuel_grok_key');
+              localStorage.setItem('tripfuel_grok_model', m);
+              setGrokModel(m);
+              setMsg(k ? `Grok Vision saved (${m}).` : 'Grok Vision key cleared.');
+            } catch {
+              setMsg('Could not save Grok Vision settings.');
+            }
+          }}
+        >
+          Save Grok Vision settings
+        </button>
+      </div>
+
+      <div className="detail-card">
+        <h3>OCR.space API key (fallback)</h3>
+        <p className="hint" style={{ marginTop: 0 }}>
+          Fixes HTTP 429 limits on the shared demo key. Get a free key (25k scans/mo) at ocr.space/ocrapi/freekey.
+        </p>
+        <input
+          value={ocrKey}
+          onChange={e => setOcrKey(e.target.value)}
+          placeholder="Paste OCR.space API key"
+          autoComplete="off"
+        />
+        <button
+          type="button"
+          className="cta ghost"
+          style={{ marginTop: 10 }}
+          onClick={() => {
+            try {
+              const trimmed = ocrKey.trim();
+              if (trimmed) localStorage.setItem('tripfuel_ocr_key', trimmed);
+              else localStorage.removeItem('tripfuel_ocr_key');
+              setMsg(trimmed ? 'OCR.space API key saved.' : 'Cleared OCR key (using demo key).');
+            } catch {
+              setMsg('Could not save OCR key to storage.');
+            }
+          }}
+        >
+          Save OCR key
         </button>
       </div>
 
