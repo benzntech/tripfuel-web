@@ -90,12 +90,23 @@ export async function fetchNearbyPumps(lat: number, lng: number): Promise<{
   const overPassQuery = `[out:json][timeout:8];(nwr["amenity"="fuel"](around:5000,${lat},${lng}););out center tags;`;
 
   const pumpTask = (async () => {
-    let els = await queryOverpass('https://overpass-api.de/api/interpreter', overPassQuery);
-    if (els == null) {
-      els = await queryOverpass('https://overpass.kumi.systems/api/interpreter', overPassQuery);
-    }
-    if (els == null) {
-      els = await queryOverpass('https://maps.mail.ru/osm/tools/overpass/api/interpreter', overPassQuery);
+    const endpoints = [
+      'https://overpass-api.de/api/interpreter',
+      'https://overpass.kumi.systems/api/interpreter',
+      'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+    ];
+    // Race all Overpass mirrors in parallel so slow/blocked mirrors don't stall iPhone for 21s
+    let els: any[] | null = null;
+    try {
+      els = await Promise.any(
+        endpoints.map(async ep => {
+          const res = await queryOverpass(ep, overPassQuery);
+          if (res == null) throw new Error('Overpass mirror failed');
+          return res;
+        }),
+      );
+    } catch {
+      els = null;
     }
     if (els != null) {
       for (const el of els) {

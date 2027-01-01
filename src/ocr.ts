@@ -378,10 +378,11 @@ export function parsePumpText(rawText: string): PumpOcrResult {
     if (re.test(text)) { station = name; break; }
   }
 
-  // Strip explicit density readings (e.g. "Density: 742.5", "742 kg/m3") without wiping out ₹700–₹859 totals
+  // Strip explicit density readings & dispenser arm numbers (e.g. "ARM B 62")
   const noDensity = text
     .replace(/\bdensity\s*[:=-]?\s*\d{3,4}(?:\.\d{1,2})?/gi, ' ')
-    .replace(/\b(?:7\d{2}|8[0-5]\d)(?:\.\d{1,2})?\s*kg\s*\/\s*m[³3]?/gi, ' ');
+    .replace(/\b(?:7\d{2}|8[0-5]\d)(?:\.\d{1,2})?\s*kg\s*\/\s*m[³3]?/gi, ' ')
+    .replace(/\barm\s+[a-z0-9]+\s+\d{1,3}\b/gi, ' ');
 
   // 1. Prefer a mathematically consistent triplet (qty * price ≈ total) over noisy label regexes
   const nums = Array.from(noDensity.matchAll(/\b(\d{1,5}(?:\.\d{1,3})?)\b/g))
@@ -434,7 +435,7 @@ export function parsePumpText(rawText: string): PumpOcrResult {
   if (total == null) {
     const rawTotal = parkerTotal
       ?? matchNum(noDensity, /(?:total|amount|amt|sale|net\s*amt|payable)\s*(?:\([^)]*\))?\s*[:=-]?\s*(?:rs\.?|inr|₹)?\s*(\d{2,6}(?:\.\d{1,2})?)/i)
-      ?? matchNum(noDensity, /\b(\d{2,6}(?:\.\d{1,2})?)\s*(?:total|amount|amt|sale)\b/i)
+      ?? matchNum(noDensity, /\b(\d{2,6}\.\d{1,2}|\d{3,6})\s*(?:total|amount|amt|sale)\b/i)
       ?? matchNum(noDensity, /(?:rs\.?|inr|₹)\s*(\d{2,5}\.\d{2})\b/i);
     if (rawTotal != null && rawTotal >= 50 && rawTotal <= 20000) {
       total = rawTotal;
