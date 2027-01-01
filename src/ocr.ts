@@ -425,11 +425,13 @@ export function parsePumpText(rawText: string): PumpOcrResult {
   const parkerTotal = matchNum(noDensity, /\bprice\s*[:=-]?\s*(\d{2,5}(?:\.\d{1,2})?)\s*rs\b/i);
 
   if (unitPrice == null) {
-    const p = matchNum(noDensity, /(?:rate|unit\s*price)\s*(?:\([^)]*\))?\s*[:=-]?\s*(?:rs\.?|inr|₹)?\s*(\d{2,3}(?:\.\d{1,2})?)/i)
-      ?? matchNum(noDensity, /\b(\d{2,3}(?:\.\d{1,2})?)\s*(?:rate|unit\s*price)\b/i)
+    const p = matchNum(noDensity, /(?:rate|unit\s*price)\s*(?:\([^)]*\))?\s*[:=-]?\s*(?:rs\.?|inr|₹)?\s*(\d{2,4}(?:\.\d{1,2})?)/i)
+      ?? matchNum(noDensity, /\b(\d{2,4}(?:\.\d{1,2})?)\s*(?:rate|unit\s*price)\b/i)
       ?? matchNum(noDensity, /\b(\d{2,3}\.\d{2})\s*\(?\s*(?:rs\.?|inr|₹|7|2)\s*\/\s*(?:kg|l|ltr)/i)
       ?? matchNum(noDensity, /\bprice\s*[:=-]?\s*(?:rs\.?|inr|₹)?\s*(\d{2,3}(?:\.\d{1,2})?)/i);
     if (p != null && p >= 40 && p <= 200) unitPrice = p;
+    else if (p != null && Number.isInteger(p) && p >= 400 && p <= 2000) unitPrice = +(p / 10).toFixed(2);
+    else if (p != null && Number.isInteger(p) && p >= 4000 && p <= 20000) unitPrice = +(p / 100).toFixed(2);
   }
 
   if (total == null) {
@@ -446,10 +448,20 @@ export function parsePumpText(rawText: string): PumpOcrResult {
     }
   }
 
-  // Derive missing field if two of three exist
-  if (qty && unitPrice && !total) total = +(qty * unitPrice).toFixed(2);
-  else if (total && unitPrice && !qty) qty = +(total / unitPrice).toFixed(2);
-  else if (total && qty && !unitPrice) unitPrice = +(total / qty).toFixed(2);
+  // Sanity-check qty for CNG (passenger car cylinders hold <= 25 kg)
+  if (fuel === 'cng' && qty != null && qty > 25) qty = undefined;
+
+  // Derive missing field if two of three exist, validating realistic INR/unit price (40..200)
+  if (qty && unitPrice && !total) {
+    total = +(qty * unitPrice).toFixed(2);
+  } else if (total && unitPrice && !qty) {
+    const derivedQty = +(total / unitPrice).toFixed(2);
+    if (derivedQty >= 0.3 && (fuel !== 'cng' || derivedQty <= 25)) qty = derivedQty;
+  } else if (total && qty && !unitPrice) {
+    const derivedPrice = +(total / qty).toFixed(2);
+    if (derivedPrice >= 40 && derivedPrice <= 200) unitPrice = derivedPrice;
+    else qty = undefined; // Reject bogus qty that implies impossible price like ₹1.12/kg
+  }
 
   const hits = [qty, unitPrice, total].filter(v => v !== undefined).length;
   const confidence: PumpOcrResult['confidence'] =
