@@ -3,7 +3,8 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db';
 import { useObd } from '../obdContext';
 import { buildDiagnosticReport, clearLogs, getLogs, logEvent } from '../logger';
-import { IconRotate } from '../components/Icons';
+import { importJioTrips } from '../jio';
+import { IconRotate, IconUpload } from '../components/Icons';
 
 export default function Car({ vehicleId }: { vehicleId: number }) {
   const vehicle = useLiveQuery(() => db.vehicles.where('id').equals(vehicleId).first(), [vehicleId]);
@@ -22,7 +23,9 @@ export default function Car({ vehicleId }: { vehicleId: number }) {
   const [remOdo, setRemOdo] = useState('');
   const [remDate, setRemDate] = useState('');
   const [msg, setMsg] = useState('');
+  const [jioBusy, setJioBusy] = useState(false);
   const restoreRef = useRef<HTMLInputElement>(null);
+  const importJioRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!vehicle) return;
@@ -126,6 +129,28 @@ export default function Car({ vehicleId }: { vehicleId: number }) {
     }
   };
 
+  const importJio = async (f: File | null) => {
+    if (!f) return;
+    setJioBusy(true);
+    setMsg('');
+    try {
+      const buf = await f.arrayBuffer();
+      const { added, skipped } = await importJioTrips(buf, vehicleId);
+      setMsg(
+        added > 0
+          ? `Imported ${added} Jio trip${added === 1 ? '' : 's'}${skipped ? ` · ${skipped} row${skipped === 1 ? '' : 's'} skipped` : ''}.`
+          : 'No valid trips found in that report.',
+      );
+    } catch (e) {
+      logEvent('error', 'jio-import', 'Jio report import failed', e);
+      setMsg('Could not read that file — is it a Jio trip report (.xls)?');
+    } finally {
+      setJioBusy(false);
+      if (importJioRef.current) importJioRef.current.value = '';
+    }
+  };
+
+  const logs = getLogs();
   const logs = getLogs();
   const errCount = logs.filter(l => l.level === 'error').length;
 
@@ -250,6 +275,20 @@ export default function Car({ vehicleId }: { vehicleId: number }) {
         </label>
         <button type="button" className="cta" disabled={!remTitle.trim()} onClick={() => void addReminder()}>
           Add reminder
+        </button>
+      </div>
+
+      <div className="detail-card">
+        <h3>Import Jio report</h3>
+        <p className="hint" style={{ marginTop: 0 }}>
+          Load a trip report exported from the Jio app (<b>Vehicle reports → Trip report</b>, .xls).
+          It fills your trip history with GPS start/finish, distance and duration. Parsed on-device —
+          nothing leaves the phone. Re-importing a report replaces the previous Jio import.
+        </p>
+        <input ref={importJioRef} type="file" accept=".xls,.xlsx,.csv,application/vnd.ms-excel,application/octet-stream"
+          className="hidden-input" onChange={e => void importJio(e.target.files?.[0] ?? null)} />
+        <button type="button" className="cta ghost" disabled={jioBusy} onClick={() => importJioRef.current?.click()}>
+          <IconUpload size={14} /> {jioBusy ? 'Importing…' : 'Choose report file'}
         </button>
       </div>
 

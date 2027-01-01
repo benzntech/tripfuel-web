@@ -76,6 +76,7 @@ export interface Trip {
   cngKg?: number;
   petrolL?: number;
   switches?: FuelSwitchEvent[];
+  source?: 'jio';    // imported from a Jio trip report
 }
 
 export interface Reminder {
