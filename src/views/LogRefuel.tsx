@@ -22,6 +22,18 @@ interface ScanState {
 }
 const IDLE_SCAN: ScanState = { status: 'idle', pct: 0, note: '' };
 
+function readLastObd(): { fuel?: Fuel; odometer?: number } | null {
+  try {
+    const raw = localStorage.getItem('tripfuel_obd_last');
+    if (!raw) return null;
+    const data = JSON.parse(raw) as { fuel?: Fuel; odometer?: number; at?: number };
+    if (data.at && Date.now() - data.at > 24 * 60 * 60 * 1000) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
 export default function LogRefuel({
   vehicleId,
   initialStation = '',
@@ -38,7 +50,11 @@ export default function LogRefuel({
   const fuels: Fuel[] = vehicle?.fuels ?? ['cng'];
 
   const { cur } = useObd();
-  const [fuel, setFuel] = useState<Fuel>(() => cur?.activeFuel ?? fuels[0]);
+  const [lastObd] = useState(() => readLastObd());
+  const [fuel, setFuel] = useState<Fuel>(() => {
+    const obdFuel = cur?.activeFuel ?? lastObd?.fuel;
+    return obdFuel && fuels.includes(obdFuel) ? obdFuel : fuels[0];
+  });
   useEffect(() => {
     if (cur?.activeFuel && fuels.includes(cur.activeFuel)) setFuel(cur.activeFuel);
     else if (vehicle && !vehicle.fuels.includes(fuel)) setFuel(vehicle.fuels[0]);
@@ -52,7 +68,16 @@ export default function LogRefuel({
   const [totalStr, setTotalStr] = useState('');
   const [priceStr, setPriceStr] = useState('');
   const [qtyStr, setQtyStr] = useState('');
-  const [odoStr, setOdoStr] = useState(() => (cur?.odometer ? String(Math.round(cur.odometer)) : ''));
+  const odoDirtyRef = useRef(false);
+  const [odoStr, setOdoStr] = useState(() => {
+    const odo = cur?.odometer || lastObd?.odometer || 0;
+    return odo > 0 ? String(Math.round(odo)) : '';
+  });
+  useEffect(() => {
+    if (!odoDirtyRef.current && cur?.odometer && cur.odometer > 0) {
+      setOdoStr(String(Math.round(cur.odometer)));
+    }
+  }, [cur?.odometer]);
   const [fillType, setFillType] = useState<'full' | 'partial'>('full');
 
   // Station, GPS & Details
@@ -204,14 +229,25 @@ export default function LogRefuel({
       const res = await scanPumpImage(dataUrl, pct =>
         setPumpScan({ status: 'scanning', pct, note: `Reading… ${pct}%` }),
       );
+      logEvent(
+        'info',
+        'ocr-pump',
+        `parsed total=${res.total ?? '-'} price=${res.unitPrice ?? '-'} qty=${res.qty ?? '-'} fuel=${res.fuel ?? '-'} stn=${res.station ?? '-'}`,
+        res.rawText.replace(/\s+/g, ' ').trim().slice(0, 260) || 'EMPTY_TEXT',
+      );
       const hit: string[] = [];
-      if (res.fuel && fuels.includes(res.fuel)) setFuel(res.fuel);
+      if (res.fuel && fuels.includes(res.fuel)) { setFuel(res.fuel); hit.push(res.fuel.toUpperCase()); }
       if (res.total != null && !totalStr) { setTotalStr(String(res.total)); hit.push('total'); }
       if (res.unitPrice != null && !priceStr) { setPriceStr(String(res.unitPrice)); hit.push('price'); }
       if (res.qty != null && !qtyStr) { setQtyStr(String(res.qty)); hit.push('qty'); }
       if (res.station && !station) { setStation(res.station); hit.push('station'); }
       if (hit.length > 0) {
-        setPumpScan({ status: 'done', pct: 100, note: `Filled ${hit.join(', ')}` });
+        const missing = [res.total == null && !totalStr ? 'total' : '', res.qty == null && !qtyStr ? 'qty' : ''].filter(Boolean);
+        setPumpScan({
+          status: 'done',
+          pct: 100,
+          note: `Filled ${hit.join(', ')}${missing.length ? ` — enter ${missing.join(' or ')}` : ''}`,
+        });
       } else {
         setPumpScan({ status: 'empty', pct: 100, note: 'Saved — enter numbers below' });
       }
@@ -230,13 +266,21 @@ export default function LogRefuel({
         ),
         estimateFuelNeedlePct(dataUrl),
       ]);
-      if (needlePct != null && petrolLevelPct == null) setPetrolLevelPct(needlePct);
+      const resolvedNeedle = res.petrolLevelPct ?? needlePct;
+      logEvent(
+        'info',
+        'ocr-odo',
+        `parsed odo=${res.odometer ?? '-'} needle=${resolvedNeedle ?? '-'}`,
+        res.rawText.replace(/\s+/g, ' ').trim().slice(0, 260) || 'EMPTY_TEXT',
+      );
+      if (resolvedNeedle != null && petrolLevelPct == null) setPetrolLevelPct(resolvedNeedle);
       if (res.odometer != null && !odoStr) {
+        odoDirtyRef.current = true;
         setOdoStr(String(res.odometer));
         setOdoScan({
           status: 'done',
           pct: 100,
-          note: `${res.odometer} km${needlePct != null ? ` · Petrol ~${needlePct}%` : ''}`,
+          note: `${res.odometer} km${resolvedNeedle != null ? ` · Petrol ~${resolvedNeedle}%` : ''}`,
         });
       } else {
         setOdoScan({ status: 'empty', pct: 100, note: 'Saved — enter km below' });
@@ -249,18 +293,38 @@ export default function LogRefuel({
 
   const handlePumpFile = async (f: File | null) => {
     if (!f) return;
+    setPumpScan({ status: 'scanning', pct: 5, note: 'Loading photo…' });
     void applyFileExif(f);
-    const dataUrl = await prepareImageDataUrl(f, 1280, 0);
-    setPhoto(dataUrl);
-    void runPumpOcr(dataUrl);
+    try {
+      const dataUrl = await prepareImageDataUrl(f, 1280, 0);
+      setPhoto(dataUrl);
+      void runPumpOcr(dataUrl);
+    } catch (e) {
+      logEvent('error', 'ocr-image', 'Pump photo decode failed', `${f.name} | ${f.type || 'unknown'} | ${f.size}B | ${e instanceof Error ? e.message : String(e)}`);
+      setPumpScan({
+        status: 'error',
+        pct: 0,
+        note: `Could not read photo (${f.type || f.name}). Try JPEG or camera scan.`,
+      });
+    }
   };
 
   const handleOdoFile = async (f: File | null) => {
     if (!f) return;
+    setOdoScan({ status: 'scanning', pct: 5, note: 'Loading photo…' });
     void applyFileExif(f);
-    const dataUrl = await prepareImageDataUrl(f, 1280, 0);
-    setOdoPhoto(dataUrl);
-    void runOdoOcr(dataUrl);
+    try {
+      const dataUrl = await prepareImageDataUrl(f, 1280, 0);
+      setOdoPhoto(dataUrl);
+      void runOdoOcr(dataUrl);
+    } catch (e) {
+      logEvent('error', 'ocr-image', 'Odometer photo decode failed', `${f.name} | ${f.type || 'unknown'} | ${f.size}B | ${e instanceof Error ? e.message : String(e)}`);
+      setOdoScan({
+        status: 'error',
+        pct: 0,
+        note: `Could not read photo (${f.type || f.name}). Try JPEG or camera scan.`,
+      });
+    }
   };
 
   const handleCameraShot = async (target: 'pump' | 'odo', rawDataUrl: string) => {
@@ -352,13 +416,14 @@ export default function LogRefuel({
   return (
     <div className="screen">
       <input ref={pumpFileRef} type="file" accept="image/*" className="hidden-input"
-        onChange={e => void handlePumpFile(e.target.files?.[0] ?? null)} />
+        onChange={e => { const f = e.target.files?.[0] ?? null; e.target.value = ''; void handlePumpFile(f); }} />
       <input ref={odoFileRef} type="file" accept="image/*" className="hidden-input"
-        onChange={e => void handleOdoFile(e.target.files?.[0] ?? null)} />
+        onChange={e => { const f = e.target.files?.[0] ?? null; e.target.value = ''; void handleOdoFile(f); }} />
 
       {camTarget && (
         <CameraCapture
           title={camTarget === 'pump' ? 'Scan Pump / Receipt' : 'Scan Odometer'}
+          mode={camTarget}
           onCapture={url => void handleCameraShot(camTarget, url)}
           onPickGallery={() => (camTarget === 'pump' ? pumpFileRef : odoFileRef).current?.click()}
           onClose={() => setCamTarget(null)}
@@ -515,7 +580,7 @@ export default function LogRefuel({
                 inputMode="numeric"
                 placeholder={lastOdoAny ? `Last ${lastOdoAny}` : 'e.g. 132218'}
                 value={odoStr}
-                onChange={e => setOdoStr(e.target.value)}
+                onChange={e => { odoDirtyRef.current = true; setOdoStr(e.target.value); }}
               />
             </label>
 

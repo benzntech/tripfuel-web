@@ -136,9 +136,13 @@ function parseTiff(dv: DataView, tiffStart: number, limit: number): { lat?: numb
     return +(ref === 'S' || ref === 'W' ? -v : v).toFixed(5);
   };
 
-  return {
-    lat: latArr ? toDec(latArr, latRef) : undefined,
-    lng: lngArr ? toDec(lngArr, lngRef) : undefined,
-    takenAt,
-  };
+  let lat = latArr ? toDec(latArr, latRef) : undefined;
+  let lng = lngArr ? toDec(lngArr, lngRef) : undefined;
+  // Ignore zeroed / missing EXIF GPS tags (0, 0 = "Null Island") so live browser GPS isn't overwritten
+  if (lat != null && lng != null && Math.abs(lat) < 0.0001 && Math.abs(lng) < 0.0001) {
+    lat = undefined;
+    lng = undefined;
+  }
+
+  return { lat, lng, takenAt };
 }
