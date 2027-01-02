@@ -5,6 +5,8 @@ import { logEvent } from './logger';
 const GLOBAL_OCR_SPACE_KEY = (import.meta.env.VITE_OCRSPACE_KEY as string | undefined)?.trim() || 'helloworld';
 const GLOBAL_XAI_API_KEY = (import.meta.env.VITE_XAI_API_KEY as string | undefined)?.trim() || '';
 const GLOBAL_XAI_MODEL = (import.meta.env.VITE_XAI_VISION_MODEL as string | undefined)?.trim() || 'grok-2-vision-latest';
+const GLOBAL_ZAI_API_KEY = (import.meta.env.VITE_ZAI_API_KEY as string | undefined)?.trim() || '';
+const GLOBAL_ZAI_MODEL = (import.meta.env.VITE_ZAI_VISION_MODEL as string | undefined)?.trim() || 'glm-4.6v-flash';
 
 function getOcrSpaceKey(): string {
   try {
@@ -39,21 +41,27 @@ function extractJsonObject(text: string): Record<string, unknown> | null {
   }
 }
 
-async function runGrokVision(dataUrl: string, prompt: string): Promise<string | null> {
-  const cfg = getGrokConfig();
-  if (!cfg || (typeof navigator !== 'undefined' && !navigator.onLine)) return null;
+async function runVisionChat(
+  endpoint: string,
+  apiKey: string,
+  model: string,
+  area: string,
+  dataUrl: string,
+  prompt: string,
+): Promise<string | null> {
+  if (!apiKey || (typeof navigator !== 'undefined' && !navigator.onLine)) return null;
 
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 15000);
   try {
-    const res = await fetch('https://api.x.ai/v1/chat/completions', {
+    const res = await fetch(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${cfg.apiKey}`,
+        Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
-        model: cfg.model,
+        model,
         temperature: 0,
         messages: [
           {
@@ -77,11 +85,24 @@ async function runGrokVision(dataUrl: string, prompt: string): Promise<string | 
     const content = json.choices?.[0]?.message?.content?.trim() || '';
     return content || null;
   } catch (e) {
-    logEvent('warn', 'grok-vision', 'Grok Vision failed — falling back to OCR.space/Tesseract', e);
+    logEvent('warn', area, `${area} failed — falling back`, e);
     return null;
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function runBestVision(dataUrl: string, prompt: string): Promise<{ tag: string; content: string } | null> {
+  const grok = getGrokConfig();
+  if (grok) {
+    const content = await runVisionChat('https://api.x.ai/v1/chat/completions', grok.apiKey, grok.model, 'grok-vision', dataUrl, prompt);
+    if (content) return { tag: 'grok', content };
+  }
+  if (GLOBAL_ZAI_API_KEY) {
+    const content = await runVisionChat('https://api.z.ai/api/paas/v4/chat/completions', GLOBAL_ZAI_API_KEY, GLOBAL_ZAI_MODEL, 'zai-vision', dataUrl, prompt);
+    if (content) return { tag: 'zai', content };
+  }
+  return null;
 }
 
 function toPosNum(v: unknown, min: number, max: number): number | undefined {
@@ -506,7 +527,7 @@ export async function scanPumpImage(
   dataUrl: string,
   onProgress?: (pct: number) => void,
 ): Promise<PumpOcrResult> {
-  if (getGrokConfig()) {
+  if (getGrokConfig() || GLOBAL_ZAI_API_KEY) {
     onProgress?.(35);
     const prompt = [
       'Read this Indian fuel dispenser (CNG or petrol, e.g. Parker, Tatsuno, Tokheim, Gilbarco) or printed fuel receipt.',
@@ -514,10 +535,10 @@ export async function scanPumpImage(
       '{"fuel":"cng"|"petrol"|null,"total":number|null,"unitPrice":number|null,"qty":number|null,"station":string|null}',
       'Rules: total is INR amount paid (usually 50-20000); unitPrice is INR per kg or litre (usually 40-200); qty is kg or litres (usually 0.5-120); ignore density (700-860), QR stickers, and brand names like Parker/Paytm.',
     ].join(' ');
-    const content = await runGrokVision(dataUrl, prompt);
-    if (content) {
+    const hit = await runBestVision(dataUrl, prompt);
+    if (hit) {
       onProgress?.(100);
-      const obj = extractJsonObject(content);
+      const obj = extractJsonObject(hit.content);
       if (obj) {
         const fuelRaw = typeof obj.fuel === 'string' ? obj.fuel.toLowerCase() : '';
         const fuel: Fuel | undefined = fuelRaw === 'cng' || fuelRaw === 'petrol' ? fuelRaw : undefined;
@@ -538,10 +559,10 @@ export async function scanPumpImage(
           fuel,
           station,
           confidence: hits >= 2 ? 'high' : hits === 1 ? 'medium' : 'low',
-          rawText: `[grok] ${content}`,
+          rawText: `[${hit.tag}] ${hit.content}`,
         };
       }
-      return parsePumpText(`[grok] ${content}`);
+      return parsePumpText(`[${hit.tag}] ${hit.content}`);
     }
   }
   const rawText = await runOcr(dataUrl, onProgress);
@@ -553,17 +574,17 @@ export async function scanOdometerImage(
   prevOdo?: number,
   onProgress?: (pct: number) => void,
 ): Promise<OdoOcrResult> {
-  if (getGrokConfig()) {
+  if (getGrokConfig() || GLOBAL_ZAI_API_KEY) {
     onProgress?.(35);
     const prompt = [
       'Read the total vehicle odometer reading (integer km, NOT trip meter A/B with decimals) from this dashboard photo.',
       'If an analog petrol fuel gauge needle is visible, also estimate its level from 0 (E/empty) to 100 (F/full).',
       'Return ONLY JSON: {"odometer":number|null,"petrolLevelPct":number|null}',
     ].join(' ');
-    const content = await runGrokVision(dataUrl, prompt);
-    if (content) {
+    const hit = await runBestVision(dataUrl, prompt);
+    if (hit) {
       onProgress?.(100);
-      const obj = extractJsonObject(content);
+      const obj = extractJsonObject(hit.content);
       if (obj) {
         const odometer = toPosNum(obj.odometer, 100, 999999);
         const petrolLevelPct = toPosNum(obj.petrolLevelPct, 0, 100);
@@ -571,10 +592,10 @@ export async function scanOdometerImage(
           odometer: odometer != null ? Math.round(odometer) : undefined,
           petrolLevelPct: petrolLevelPct != null ? Math.round(petrolLevelPct) : undefined,
           confidence: odometer != null ? 'high' : 'low',
-          rawText: `[grok] ${content}`,
+          rawText: `[${hit.tag}] ${hit.content}`,
         };
       }
-      return parseOdoText(`[grok] ${content}`, prevOdo);
+      return parseOdoText(`[${hit.tag}] ${hit.content}`, prevOdo);
     }
   }
   const rawText = await runOcr(dataUrl, onProgress);
